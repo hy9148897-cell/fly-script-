@@ -1,1516 +1,605 @@
--- [[ CRIMINAL SIMULATOR - INSTANT ONE-TAP TELEPORT, STRONG WALL BREACH & ANTI-DETECT ]] --
--- تنقل فوري بضغطة زر للمكان المحفوظ + اختراق جدران قوي + حماية من الرصد والرجوع العكسي
-
+-- [[ CRIMINAL SIMULATOR - CLEAN LIGHTWEIGHT VERSION ]] --
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local CoreGui = game:GetService("CoreGui")
 local VirtualUser = game:GetService("VirtualUser")
 
-local LocalPlayer = Players.LocalPlayer
-
-local SpeedPresets = {
-    { Name = "بطيء جداً (أمان عالي)", Speed = 30, Step = 4.5, Delay = 0.085 },
-    { Name = "بطيء متوازن",           Speed = 52, Step = 6.5, Delay = 0.065 },
-    { Name = "متوسط",                 Speed = 78, Step = 9.0, Delay = 0.050 }
+local lp = Players.LocalPlayer
+local cfg = {
+    AFK = true, Ragdoll = true, Fling = true, Void = true,
+    StripDetail = false, WallBreach = true,
+    Stealth = false, Expand = false, AutoHit = false, Spam = false,
+    SpamIdx = 2, ProtectMe = true, Size = 7, Range = 35,
+    SpeedOn = false, SpeedVal = 19, JumpOn = false, JumpVal = 54,
+    VoidY = -55
 }
-
-local SpamModes = {
-    { Name = "خفيف",   Interval = 0.28, Bursts = 1 },
-    { Name = "متوسط", Interval = 0.13, Bursts = 2 },
-    { Name = "قوي",     Interval = 0.055, Bursts = 3 }
+local spamModes = {
+    { n = "خفيف", d = 0.28, b = 1 },
+    { n = "متوسط", d = 0.14, b = 2 },
+    { n = "قوي", d = 0.06, b = 3 }
 }
+local ranges = { 35, 65, 100 }
+local rangeIdx = 1
 
-local ScanRanges = {35, 65, 100}
+local savedSpot, pointA, safeCF = nil, nil, nil
+local waypoints = {}
+local recording, moving, stopMove, unloaded = false, false, false, false
+local sess = 0
 
-local Config = {
-    AntiAFK = true,
-    AntiRagdoll = true,
-    AntiFling = true,
-    AntiVoid = true,
-    AISmartSlowdown = true,
-    AdaptiveLagAI = true,
-    StripDetailsVisibleSurface = false,
-    SmartPathPrune = true,
-    AdvancedBypassMove = true,
-    AntiExposeOnReturn = true,
-    StrongWallBreach = true,      -- اختراق جدران قوي أثناء التنقل والرجوع
-    AntiDetectStealthPulse = true,-- حماية من الرصد عبر ضبط السرعة والاتجاه والانزلاق
-    StealthEnabled = false,
-    ModelExpandEnabled = false,
-    AutoHitEnabled = false,
-    HitSpamEnabled = false,
-    SpamModeIndex = 2,
-    ProtectMyModel = true,
-    ModelScaleSize = 7,
-    MinModelSize = 3,
-    MaxModelSize = 22,
-    ScanRangeIndex = 1,
-    ScanRadius = 35,
-    PathSampleDist = 6.5,
-    PathSampleInterval = 0.35,
-    NearbyRadius = 75,
-    SafeSpeedEnabled = false,
-    SafeSpeedValue = 19,
-    SafeJumpEnabled = false,
-    SafeJumpValue = 54,
-    SpeedPresetIndex = 2,
-    VoidLimitY = -55,
-    MaxMoveSec = 25
-}
+local origPartDetail, origDetailObj, origExp, boxes, mySizes = {}, {}, {}, {}, {}
+local tempWalls, shortcuts, bindings = {}, {}, {}
+local lastHit, lastSpam, lastScan, lastTick = 0, 0, 0, 0
+local conns, uiUpdaters = {}, {}
 
-local SavedSpots = {
-    QuickSpot = nil
-}
-
-local FeatureAI = {
-    Lag = {
-        EstimatedFPS = 60,
-        LoadLevel = 0,
-        ModelInterval = 0.85,
-        HitInterval = 0.24,
-        SpamMultiplier = 1.0,
-        ModeText = "AI اللاگ: متوازن"
-    },
-    Model = {
-        ActiveSize = 7,
-        Status = "AI المجسم: جاهز"
-    },
-    Hit = {
-        ActiveInterval = 0.24,
-        Status = "AI الضرب: مراقب"
-    },
-    Spam = {
-        ActiveInterval = 0.13,
-        ActiveBursts = 2,
-        Status = "AI الاسبام: مضبوط"
-    },
-    Path = {
-        Status = "AI المسار: مستقر"
-    }
-}
-
-local AIState = {
-    AlertLevel = 0,
-    ForcedSlowMode = false,
-    ActiveSpeed = 52,
-    ActiveStep = 6.5,
-    ActiveDelay = 0.065,
-    LastStableCF = nil,
-    LastMoveEnd = 0,
-    StatusText = "AI: مستقر"
-}
-
-local PathData = {
-    Recording = false,
-    PointA = nil,
-    PointB = nil,
-    Waypoints = {},
-    LastRecordTick = 0
-}
-
-local SavedTransparency = {}
-local ExpandedModelParts = {}
-local ModelBoxes = {}
-local MyDefaultSizes = {}
-local ShortcutButtons = {}
-local FeatureBindings = {}
-local SavedPartDetails = {}
-local SavedDetailObjects = {}
-local TempNoclipParts = {}
-local DetailScanActive = false
-local IsMoving = false
-local CancelMove = false
-local ScriptUnloaded = false
-local SessionCounter = 0
-local ShortcutCounter = 0
-local LastModelTick = 0
-local LastAutoHitTick = 0
-local LastSpamTick = 0
-local LastAiTuneTick = 0
-local Connections = {}
-local StatusUpdater = nil
-local PathStatusUpdater = nil
-local ModelUiUpdater = nil
-local RangeUiUpdater = nil
-local LagUiUpdater = nil
-local ScreenGui = nil
-local ShortcutsHolder = nil
-
-local function Track(conn)
-    table.insert(Connections, conn)
-    return conn
+local function on(c) table.insert(conns, c); return c end
+local function rig()
+    local ch = lp.Character
+    if not ch or not ch.Parent then return end
+    local h, r = ch:FindFirstChildOfClass("Humanoid"), ch:FindFirstChild("HumanoidRootPart")
+    if h and r and h.Health > 0 then return ch, h, r end
 end
-
-local function GetRig()
-    local char = LocalPlayer.Character
-    if not char or not char.Parent then return nil, nil, nil end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if not hum or not root or hum.Health <= 0 then return char, hum, nil end
-    return char, hum, root
-end
-
-local function ZeroVel(root)
-    if not root or not root.Parent then return end
-    pcall(function()
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
-    end)
-end
-
-local function RefreshPathUI()
-    if PathStatusUpdater then pcall(PathStatusUpdater) end
-end
-
-local function RefreshModelUI()
-    if ModelUiUpdater then pcall(ModelUiUpdater) end
-end
-
-local function RefreshRangeUI()
-    if RangeUiUpdater then pcall(RangeUiUpdater) end
-end
-
-local function RefreshLagUI()
-    if LagUiUpdater then pcall(LagUiUpdater) end
-end
-
-local function RefreshSpeedProfile()
-    local preset = SpeedPresets[Config.SpeedPresetIndex] or SpeedPresets[2]
-
-    if Config.AISmartSlowdown and (AIState.ForcedSlowMode or AIState.AlertLevel >= 35) then
-        local slowPreset = SpeedPresets[1]
-        local factor = math.clamp(AIState.AlertLevel / 100, 0.35, 1)
-        AIState.ActiveSpeed = math.max(24, math.floor(slowPreset.Speed * (1.15 - (factor * 0.25))))
-        AIState.ActiveStep = math.max(4, math.floor(slowPreset.Step * (1.1 - (factor * 0.3))))
-        AIState.ActiveDelay = math.min(0.12, slowPreset.Delay + (factor * 0.025))
-        AIState.StatusText = "AI: تباطؤ أمني (" .. AIState.ActiveSpeed .. ")"
-    else
-        AIState.ActiveSpeed = preset.Speed
-        AIState.ActiveStep = preset.Step
-        AIState.ActiveDelay = preset.Delay
-        AIState.StatusText = Config.AISmartSlowdown and ("AI: طبيعي (" .. AIState.ActiveSpeed .. ")") or ("يدوي (" .. AIState.ActiveSpeed .. ")")
+local function zero(r)
+    if r and r.Parent then
+        pcall(function() r.AssemblyLinearVelocity = Vector3.zero; r.AssemblyAngularVelocity = Vector3.zero end)
     end
-
-    FeatureAI.Path.Status = AIState.StatusText
-    if StatusUpdater then pcall(StatusUpdater) end
 end
+local function updUI() for _, f in ipairs(uiUpdaters) do pcall(f) end end
 
-local function RegisterServerReaction(detectedIssue)
-    if not Config.AISmartSlowdown then
-        RefreshSpeedProfile()
-        return
-    end
-
-    if detectedIssue then
-        AIState.AlertLevel = math.clamp(AIState.AlertLevel + 40, 0, 100)
-        AIState.ForcedSlowMode = true
-    else
-        AIState.AlertLevel = math.clamp(AIState.AlertLevel - 12, 0, 100)
-        if AIState.AlertLevel <= 15 then
-            AIState.ForcedSlowMode = false
+-- إزالة التفاصيل مع إبقاء السطح واضحاً
+local function stripInst(x)
+    if not x or not x.Parent or unloaded then return end
+    if lp.Character and x:IsDescendantOf(lp.Character) then return end
+    if x:IsDescendantOf(CoreGui) then return end
+    if x:IsA("BasePart") then
+        if not origPartDetail[x] then
+            origPartDetail[x] = { x.Material, x.Reflectance, x.Transparency, x.CastShadow }
         end
-    end
-
-    RefreshSpeedProfile()
-end
-
--- ==========================================
--- 1. اختراق جدران قوي + حماية من الرصد أثناء الانتقال
--- ==========================================
-
-local function RestoreTempBypassParts()
-    for part, origCollide in pairs(TempNoclipParts) do
-        if part and part.Parent then
-            pcall(function()
-                part.CanCollide = origCollide
-            end)
-        end
-        TempNoclipParts[part] = nil
-    end
-end
-
-local function ApplyStrongWallBreach(centerPos, char)
-    if not Config.StrongWallBreach and not Config.AdvancedBypassMove then return end
-    local radius = Config.StrongWallBreach and 7.5 or 5.5
-    local overlap = OverlapParams.new()
-    overlap.FilterType = Enum.RaycastFilterType.Exclude
-    local excl = {}
-    if char then table.insert(excl, char) end
-    if workspace.CurrentCamera then table.insert(excl, workspace.CurrentCamera) end
-    overlap.FilterDescendantsInstances = excl
-
-    local ok, parts = pcall(function()
-        return workspace:GetPartBoundsInRadius(centerPos, radius, overlap)
-    end)
-    if not ok or not parts then return end
-
-    for _, part in ipairs(parts) do
-        if part:IsA("BasePart") and part.CanCollide then
-            -- يخترق الجدران والأبواب والحواجز القوية دون تعطيل الأرضيات الأساسية العملاقة
-            if part.Name ~= "Baseplate" and part.Position.Y > (Config.VoidLimitY + 10) then
-                local isFloor = (part.Size.X > 90 and part.Size.Z > 90 and part.Size.Y < 8)
-                if not isFloor then
-                    if TempNoclipParts[part] == nil then
-                        TempNoclipParts[part] = part.CanCollide
-                    end
-                    pcall(function()
-                        part.CanCollide = false
-                    end)
-                end
-            end
-        end
-    end
-end
-
-local function ReleaseMove()
-    IsMoving = false
-    CancelMove = false
-    RestoreTempBypassParts()
-    local _, hum, root = GetRig()
-    ZeroVel(root)
-    if hum and hum.Parent then
         pcall(function()
-            hum:ChangeState(Enum.HumanoidStateType.Running)
+            if x.Material ~= Enum.Material.SmoothPlastic then x.Material = Enum.Material.SmoothPlastic end
+            x.Reflectance = 0
+            if x.Transparency > 0.65 then x.Transparency = 0.35 end
+            if math.max(x.Size.X, x.Size.Y, x.Size.Z) < 6 then x.CastShadow = false end
+        end)
+    elseif x:IsA("Decal") or x:IsA("Texture") or x:IsA("SurfaceAppearance") then
+        if not origDetailObj[x] then
+            origDetailObj[x] = { x.Parent, (x:IsA("Decal") or x:IsA("Texture")) and x.Transparency or nil }
+        end
+        pcall(function()
+            if x:IsA("Decal") or x:IsA("Texture") then x.Transparency = 1 else x.Parent = nil end
         end)
     end
 end
 
--- ==========================================
--- 2. تصفية نقاط المسار داخل البيت
--- ==========================================
-
-local function PruneHouseWaypoints(rawPoints)
-    if not Config.SmartPathPrune or #rawPoints <= 2 then
-        return rawPoints
-    end
-
-    local cleaned = { rawPoints[1] }
-
-    for i = 2, #rawPoints - 1 do
-        local prev = cleaned[#cleaned].Position
-        local curr = rawPoints[i].Position
-        local nxt = rawPoints[i + 1].Position
-
-        local distFromPrev = (curr - prev).Magnitude
-        local backTrackDist = (nxt - prev).Magnitude
-        local loopDist = (curr - nxt).Magnitude
-
-        if distFromPrev >= 5.0 and not (backTrackDist < 3.0 and loopDist < 6.0) then
-            table.insert(cleaned, rawPoints[i])
-        end
-    end
-
-    table.insert(cleaned, rawPoints[#rawPoints])
-    return cleaned
-end
-
--- ==========================================
--- 3. إزالة التفاصيل والواقعية مع إبقاء السطح واضحاً
--- ==========================================
-
-local function IsProtectedDescendant(inst)
-    if not inst then return false end
-    if LocalPlayer.Character and inst:IsDescendantOf(LocalPlayer.Character) then return true end
-    if inst:IsDescendantOf(CoreGui) then return true end
-    return false
-end
-
-local function StripSingleInstanceDetail(inst)
-    if not inst or not inst.Parent or IsProtectedDescendant(inst) then return end
-
-    if inst:IsA("BasePart") then
-        if not SavedPartDetails[inst] then
-            SavedPartDetails[inst] = {
-                Material = inst.Material,
-                Reflectance = inst.Reflectance,
-                Transparency = inst.Transparency,
-                CastShadow = inst.CastShadow
-            }
-        end
-        pcall(function()
-            if inst.Material ~= Enum.Material.SmoothPlastic and inst.Material ~= Enum.Material.Plastic then
-                inst.Material = Enum.Material.SmoothPlastic
-            end
-            inst.Reflectance = 0
-            if inst.Transparency > 0.65 then
-                inst.Transparency = 0.35
-            end
-            if math.max(inst.Size.X, inst.Size.Y, inst.Size.Z) < 6 then
-                inst.CastShadow = false
-            end
-        end)
-    elseif inst:IsA("Decal") or inst:IsA("Texture") or inst:IsA("SurfaceAppearance") or inst:IsA("MaterialVariant") then
-        if not SavedDetailObjects[inst] then
-            SavedDetailObjects[inst] = {
-                Parent = inst.Parent,
-                Transparency = (inst:IsA("Decal") or inst:IsA("Texture")) and inst.Transparency or nil
-            }
-        end
-        pcall(function()
-            if inst:IsA("Decal") or inst:IsA("Texture") then
-                inst.Transparency = 1
-            else
-                inst.Parent = nil
-            end
-        end)
-    end
-end
-
-local function RestoreStrippedDetails()
-    DetailScanActive = false
-
-    for inst, saved in pairs(SavedDetailObjects) do
-        if inst and saved and saved.Parent and saved.Parent.Parent then
+local function restoreDetails()
+    for o, d in pairs(origDetailObj) do
+        if o and d and d[1] and d[1].Parent then
             pcall(function()
-                if saved.Parent ~= inst.Parent then
-                    inst.Parent = saved.Parent
-                end
-                if saved.Transparency ~= nil and (inst:IsA("Decal") or inst:IsA("Texture")) then
-                    inst.Transparency = saved.Transparency
-                end
+                if o.Parent ~= d[1] then o.Parent = d[1] end
+                if d[2] ~= nil and (o:IsA("Decal") or o:IsA("Texture")) then o.Transparency = d[2] end
             end)
         end
-        SavedDetailObjects[inst] = nil
+        origDetailObj[o] = nil
     end
-
-    for part, saved in pairs(SavedPartDetails) do
-        if part and part.Parent and saved then
+    for p, d in pairs(origPartDetail) do
+        if p and p.Parent and d then
             pcall(function()
-                part.Material = saved.Material
-                part.Reflectance = saved.Reflectance
-                part.Transparency = saved.Transparency
-                part.CastShadow = saved.CastShadow
+                p.Material, p.Reflectance, p.Transparency, p.CastShadow = d[1], d[2], d[3], d[4]
             end)
         end
-        SavedPartDetails[part] = nil
+        origPartDetail[p] = nil
     end
 end
 
-local function StartChunkedDetailStrip()
-    if not Config.StripDetailsVisibleSurface or ScriptUnloaded or DetailScanActive then return end
-    DetailScanActive = true
-
+local function runStripLight()
+    if not cfg.StripDetail or unloaded then return end
     task.spawn(function()
-        local all = workspace:GetDescendants()
-        local batchSize = 180
-        for i = 1, #all do
-            if ScriptUnloaded or not Config.StripDetailsVisibleSurface then break end
-            StripSingleInstanceDetail(all[i])
-            if (i % batchSize) == 0 then
-                task.wait()
-            end
+        local desc = workspace:GetDescendants()
+        for i = 1, #desc do
+            if unloaded or not cfg.StripDetail then break end
+            stripInst(desc[i])
+            if i % 250 == 0 then task.wait() end
         end
-        DetailScanActive = false
     end)
 end
 
--- ==========================================
--- 4. الذكاء الاصطناعي لإدارة اللاگ وذكاء كل ميزة
--- ==========================================
-
-local function TuneFeaturesByDeviceAI(dt)
-    if not Config.AdaptiveLagAI then
-        FeatureAI.Lag.LoadLevel = 0
-        FeatureAI.Lag.ModelInterval = 0.85
-        FeatureAI.Lag.HitInterval = 0.24
-        FeatureAI.Lag.SpamMultiplier = 1.0
-        FeatureAI.Lag.ModeText = "AI اللاگ: متوازن (يدوي)"
-        FeatureAI.Model.ActiveSize = Config.ModelScaleSize
-        local mode = SpamModes[Config.SpamModeIndex] or SpamModes[2]
-        FeatureAI.Spam.ActiveInterval = mode.Interval
-        FeatureAI.Spam.ActiveBursts = mode.Bursts
-        FeatureAI.Hit.ActiveInterval = 0.24
-        RefreshLagUI()
-        return
+-- اختراق جدران مؤقت وخفيف
+local function restoreWalls()
+    for p, c in pairs(tempWalls) do
+        if p and p.Parent then pcall(function() p.CanCollide = c end) end
+        tempWalls[p] = nil
     end
-
-    local safeDt = math.clamp(dt or 0.016, 0.004, 0.25)
-    local instantFPS = math.clamp(math.floor(1 / safeDt), 10, 120)
-    FeatureAI.Lag.EstimatedFPS = math.floor((FeatureAI.Lag.EstimatedFPS * 0.75) + (instantFPS * 0.25))
-
-    local fps = FeatureAI.Lag.EstimatedFPS
-    if fps < 25 then
-        FeatureAI.Lag.LoadLevel = 90
-        FeatureAI.Lag.ModelInterval = 1.65
-        FeatureAI.Lag.HitInterval = 0.36
-        FeatureAI.Lag.SpamMultiplier = 1.8
-        FeatureAI.Lag.ModeText = string.format("AI اللاگ: حماية جهاز (%d FPS)", fps)
-    elseif fps < 42 then
-        FeatureAI.Lag.LoadLevel = 55
-        FeatureAI.Lag.ModelInterval = 1.15
-        FeatureAI.Lag.HitInterval = 0.28
-        FeatureAI.Lag.SpamMultiplier = 1.3
-        FeatureAI.Lag.ModeText = string.format("AI اللاگ: توازن متوسط (%d FPS)", fps)
-    else
-        FeatureAI.Lag.LoadLevel = 15
-        FeatureAI.Lag.ModelInterval = 0.75
-        FeatureAI.Lag.HitInterval = 0.20
-        FeatureAI.Lag.SpamMultiplier = 1.0
-        FeatureAI.Lag.ModeText = string.format("AI اللاگ: أداء مرتاح (%d FPS)", fps)
-    end
-
-    local loadRatio = FeatureAI.Lag.LoadLevel / 100
-    FeatureAI.Model.ActiveSize = math.clamp(math.floor(Config.ModelScaleSize * (1 - loadRatio * 0.2)), Config.MinModelSize, Config.MaxModelSize)
-    FeatureAI.Model.Status = "AI المجسم: حجم " .. tostring(FeatureAI.Model.ActiveSize)
-
-    FeatureAI.Hit.ActiveInterval = FeatureAI.Lag.HitInterval
-    FeatureAI.Hit.Status = string.format("AI الضرب: كل %.2fs", FeatureAI.Hit.ActiveInterval)
-
-    local mode = SpamModes[Config.SpamModeIndex] or SpamModes[2]
-    FeatureAI.Spam.ActiveInterval = math.clamp(mode.Interval * FeatureAI.Lag.SpamMultiplier, 0.05, 0.55)
-    if FeatureAI.Lag.LoadLevel >= 80 then
-        FeatureAI.Spam.ActiveBursts = 1
-    elseif FeatureAI.Lag.LoadLevel >= 45 then
-        FeatureAI.Spam.ActiveBursts = math.max(1, mode.Bursts - 1)
-    else
-        FeatureAI.Spam.ActiveBursts = mode.Bursts
-    end
-    FeatureAI.Spam.Status = string.format("AI الاسبام: %s (x%d)", mode.Name, FeatureAI.Spam.ActiveBursts)
-
-    RefreshLagUI()
 end
 
--- ==========================================
--- 5. اختصار يبقى على الشاشة + ربط متبادل مع الميزة الرئيسية
--- ==========================================
-
-local function EnsureShortcutExists(key, shortLabel, accentColor)
-    if ScriptUnloaded or not ShortcutsHolder then return nil end
-
-    local item = ShortcutButtons[key]
-    if item and item.Button and item.Button.Parent then
-        return item
+local function breachWalls(pos, ch)
+    if not cfg.WallBreach then return end
+    local op = OverlapParams.new()
+    op.FilterType = Enum.RaycastFilterType.Exclude
+    op.FilterDescendantsInstances = ch and { ch } or {}
+    local ok, list = pcall(function() return workspace:GetPartBoundsInRadius(pos, 6.5, op) end)
+    if not ok or not list then return end
+    for _, p in ipairs(list) do
+        if p:IsA("BasePart") and p.CanCollide and p.Name ~= "Baseplate" then
+            local bigFloor = p.Size.X > 90 and p.Size.Z > 90 and p.Size.Y < 8
+            if not bigFloor then
+                if tempWalls[p] == nil then tempWalls[p] = p.CanCollide end
+                pcall(function() p.CanCollide = false end)
+            end
+        end
     end
+end
 
-    ShortcutCounter += 1
-    local idx = ShortcutCounter
+-- اختصارات تبقى على الشاشة وتزامن متبادل
+local gui, holdCut
+local function syncKey(k, onAct)
+    local sc = shortcuts[k]
+    if sc then
+        sc.Text = sc.Name:gsub("SC_", "") .. (onAct and "\nمفعل" or "\nمطفأ")
+        sc.BackgroundColor3 = onAct and Color3.fromRGB(28, 62, 45) or Color3.fromRGB(24, 24, 34)
+    end
+    local b = bindings[k]
+    if b and b.btn then
+        b.btn.Text = b.lbl .. (onAct and " : مفعل ✅" or " : مطفأ ❌")
+        b.btn.BackgroundColor3 = onAct and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
+    end
+end
+
+local function ensureSC(k, short)
+    if unloaded or not holdCut then return end
+    if shortcuts[k] and shortcuts[k].Parent then return shortcuts[k] end
+    local idx = 0
+    for _ in pairs(shortcuts) do idx += 1 end
     local btn = Instance.new("TextButton")
-    btn.Name = "FeatureShortcut_" .. tostring(key)
-    btn.Size = UDim2.new(0, 52, 0, 52)
-    local rowOffset = math.floor((idx - 1) / 2) * 60
-    local colOffset = ((idx - 1) % 2) * 60
-    btn.Position = UDim2.new(0.76, -colOffset, 0.22, rowOffset)
+    btn.Name = "SC_" .. short
+    btn.Size = UDim2.new(0, 50, 0, 50)
+    btn.Position = UDim2.new(0.76, -((idx % 2) * 58), 0.22, math.floor(idx / 2) * 58)
     btn.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
-    btn.BorderSizePixel = 0
-    btn.Active = true
-    btn.Draggable = true
-    btn.Text = shortLabel
+    btn.Text = short
     btn.TextColor3 = Color3.fromRGB(255, 255, 255)
     btn.Font = Enum.Font.GothamBold
     btn.TextSize = 10
     btn.TextWrapped = true
-    btn.Parent = ShortcutsHolder
+    btn.Active = true
+    btn.Draggable = true
+    btn.Parent = holdCut
     Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
-
-    local stroke = Instance.new("UIStroke")
-    stroke.Thickness = 2.5
-    stroke.Color = accentColor or Color3.fromRGB(145, 55, 255)
-    stroke.Parent = btn
-
     btn.MouseButton1Click:Connect(function()
-        local binding = FeatureBindings[key]
-        if binding and binding.Toggle then
-            binding.Toggle()
-        end
+        local b = bindings[k]
+        if b then b.set(not b.get()) end
     end)
-
-    item = { Button = btn, Stroke = stroke, ShortLabel = shortLabel, Accent = accentColor }
-    ShortcutButtons[key] = item
-    return item
+    shortcuts[k] = btn
+    return btn
 end
 
-local function SyncShortcutVisual(key, isEnabled)
-    local item = ShortcutButtons[key]
-    if not item or not item.Button or not item.Button.Parent then return end
-    item.Button.Text = item.ShortLabel .. (isEnabled and "\nمفعل" or "\nمطفأ")
-    item.Stroke.Color = isEnabled and Color3.fromRGB(50, 220, 130) or Color3.fromRGB(215, 75, 90)
-    item.Button.BackgroundColor3 = isEnabled and Color3.fromRGB(26, 56, 42) or Color3.fromRGB(24, 24, 34)
+local function setFeat(k, v)
+    local b = bindings[k]
+    if not b then return end
+    if v then ensureSC(k, b.short) end
+    b.fn(v)
+    syncKey(k, b.get())
 end
 
-local function RefreshFeatureStateUI(key)
-    local binding = FeatureBindings[key]
-    if not binding then return end
-    local active = binding.GetState()
-    if binding.MainBtn then
-        binding.MainBtn.Text = binding.Label .. (active and " : مفعل ✅" or " : مطفأ ❌")
-        binding.MainBtn.BackgroundColor3 = active and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
-    end
-    SyncShortcutVisual(key, active)
-end
-
-local function SetFeatureEnabled(key, active)
-    local binding = FeatureBindings[key]
-    if not binding then return end
-    if active then
-        EnsureShortcutExists(key, binding.ShortLabel, binding.Accent)
-    end
-    binding.SetState(active)
-    RefreshFeatureStateUI(key)
-end
-
--- ==========================================
--- 6. حماية مجسم اللاعب + مكبر مجسم الـ NPC + ضرب تلقائي واسبام ضرب
--- ==========================================
-
-local function GuardMyCharacterModel(char)
-    if not char or not Config.ProtectMyModel then return end
-    for _, part in ipairs(char:GetChildren()) do
-        if part:IsA("BasePart") then
-            if not MyDefaultSizes[part] then
-                MyDefaultSizes[part] = part.Size
-            end
-            local def = MyDefaultSizes[part]
-            if part.Size ~= def then
-                pcall(function() part.Size = def end)
-            end
-        end
-    end
-end
-
-local function IsPlayerModel(model)
-    if not model then return false end
-    if LocalPlayer.Character and (model == LocalPlayer.Character or model:IsDescendantOf(LocalPlayer.Character)) then
-        return true
-    end
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr.Character and (model == plr.Character or model:IsDescendantOf(plr.Character)) then
-            return true
-        end
+-- مجسم وضرب
+local function isPlr(m)
+    if lp.Character and (m == lp.Character or m:IsDescendantOf(lp.Character)) then return true end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character and (m == p.Character or m:IsDescendantOf(p.Character)) then return true end
     end
     return false
 end
 
-local function GetNearbyNpcModels(maxDist)
-    local _, _, myRoot = GetRig()
-    local list = {}
-    local limit = maxDist or Config.ScanRadius
-
-    for _, child in ipairs(workspace:GetChildren()) do
-        if child:IsA("Model") and not IsPlayerModel(child) then
-            local hum = child:FindFirstChildOfClass("Humanoid")
-            local anchor = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart or child:FindFirstChild("Torso") or child:FindFirstChild("UpperTorso") or child:FindFirstChild("Head")
-            if anchor and anchor:IsA("BasePart") and (hum or string.find(string.lower(child.Name), "npc") or string.find(string.lower(child.Name), "bot") or string.find(string.lower(child.Name), "guard") or string.find(string.lower(child.Name), "robot")) then
-                if not hum or hum.Health > 0 then
-                    local dist = myRoot and (myRoot.Position - anchor.Position).Magnitude or 0
-                    if dist <= limit then
-                        table.insert(list, {
-                            Model = child,
-                            Anchor = anchor,
-                            Distance = dist
-                        })
-                    end
-                end
+local function nearNPC(maxD)
+    local _, _, r = rig()
+    local res = {}
+    for _, c in ipairs(workspace:GetChildren()) do
+        if c:IsA("Model") and not isPlr(c) then
+            local h = c:FindFirstChildOfClass("Humanoid")
+            local a = c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart or c:FindFirstChild("Head")
+            if a and a:IsA("BasePart") and (not h or h.Health > 0) then
+                local d = r and (r.Position - a.Position).Magnitude or 0
+                if d <= maxD then table.insert(res, { a = a, d = d }) end
             end
         end
     end
-
-    table.sort(list, function(a, b) return a.Distance < b.Distance end)
-    return list
+    table.sort(res, function(x, y) return x.d < y.d end)
+    return res
 end
 
-local function ClearModelBoxes()
-    for part, box in pairs(ModelBoxes) do
-        if box then pcall(function() box:Destroy() end) end
-        ModelBoxes[part] = nil
+local function clearExp()
+    for p, b in pairs(boxes) do if b then pcall(function() b:Destroy() end) end; boxes[p] = nil end
+    for p, s in pairs(origExp) do
+        if p and p.Parent then pcall(function() p.Size = s; p.CanCollide = false end) end
+        origExp[p] = nil
     end
 end
 
-local function RestoreExpandedModels()
-    for part, origSize in pairs(ExpandedModelParts) do
-        if part and part.Parent then
-            pcall(function()
-                part.Size = origSize
-                part.CanCollide = false
-            end)
-        end
-        ExpandedModelParts[part] = nil
-    end
-end
-
-local function ApplyNpcModelScale()
-    if ScriptUnloaded then return end
-    local activeAnchors = {}
-
-    if Config.ModelExpandEnabled then
-        local targets = GetNearbyNpcModels(Config.ScanRadius)
-        local sz = FeatureAI.Model.ActiveSize or Config.ModelScaleSize
-
-        for _, item in ipairs(targets) do
-            local anchor = item.Anchor
-            activeAnchors[anchor] = true
-
-            if ExpandedModelParts[anchor] == nil then
-                ExpandedModelParts[anchor] = anchor.Size
+local function applyExp()
+    if unloaded then return end
+    local keep = {}
+    if cfg.Expand then
+        for _, it in ipairs(nearNPC(cfg.Range)) do
+            local a = it.a
+            keep[a] = true
+            if not origExp[a] then origExp[a] = a.Size end
+            pcall(function() a.Size = Vector3.new(cfg.Size, cfg.Size, cfg.Size); a.CanCollide = false; a.Massless = true end)
+            local b = boxes[a]
+            if not b or not b.Parent then
+                b = Instance.new("BoxHandleAdornment")
+                b.Adornee = a; b.ZIndex = 6; b.Color3 = Color3.fromRGB(70, 200, 255); b.Transparency = 0.75; b.Parent = CoreGui
+                boxes[a] = b
             end
-
-            pcall(function()
-                anchor.Size = Vector3.new(sz, sz, sz)
-                anchor.CanCollide = false
-                anchor.Massless = true
-            end)
-
-            local box = ModelBoxes[anchor]
-            if not box or not box.Parent then
-                box = Instance.new("BoxHandleAdornment")
-                box.Name = "NariNpcModelBox"
-                box.Adornee = anchor
-                box.AlwaysOnTop = false
-                box.ZIndex = 7
-                box.Color3 = Color3.fromRGB(70, 200, 255)
-                box.Transparency = 0.72
-                box.Parent = CoreGui
-                ModelBoxes[anchor] = box
-            end
-            box.Adornee = anchor
-            box.Size = Vector3.new(sz, sz, sz)
+            b.Size = Vector3.new(cfg.Size, cfg.Size, cfg.Size)
         end
     end
-
-    for part, box in pairs(ModelBoxes) do
-        if not activeAnchors[part] or not Config.ModelExpandEnabled then
-            pcall(function() box:Destroy() end)
-            ModelBoxes[part] = nil
-        end
-    end
-
-    for part, origSize in pairs(ExpandedModelParts) do
-        if not activeAnchors[part] or not Config.ModelExpandEnabled then
-            if part and part.Parent then
-                pcall(function()
-                    part.Size = origSize
-                    part.CanCollide = false
-                end)
-            end
-            ExpandedModelParts[part] = nil
+    for p, b in pairs(boxes) do if not keep[p] then pcall(function() b:Destroy() end); boxes[p] = nil end end
+    for p, s in pairs(origExp) do
+        if not keep[p] then
+            if p and p.Parent then pcall(function() p.Size = s; p.CanCollide = false end) end
+            origExp[p] = nil
         end
     end
 end
 
-local function EnsureToolEquipped(char, hum)
-    local equippedTool = char:FindFirstChildOfClass("Tool")
-    if not equippedTool then
-        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-        if backpack then
-            local anyTool = backpack:FindFirstChildOfClass("Tool")
-            if anyTool then
-                pcall(function()
-                    hum:EquipTool(anyTool)
-                    equippedTool = anyTool
-                end)
-            end
-        end
+local function strike(bursts)
+    local ch, h, _ = rig()
+    if not ch or not h or #nearNPC(cfg.Size + 4) == 0 then return end
+    local tool = ch:FindFirstChildOfClass("Tool")
+    if not tool then
+        local bp = lp:FindFirstChildOfClass("Backpack")
+        tool = bp and bp:FindFirstChildOfClass("Tool")
+        if tool then pcall(function() h:EquipTool(tool) end) end
     end
-    return equippedTool
-end
-
-local function PerformSingleStrike(equippedTool)
-    pcall(function()
-        if equippedTool and equippedTool.Activate then
-            equippedTool:Activate()
-        end
-        VirtualUser:ClickButton1(Vector2.new(600, 400))
-    end)
-end
-
-local function TriggerAutoHitIfTargetInModel()
-    if not Config.AutoHitEnabled or ScriptUnloaded then return end
-    local char, hum, root = GetRig()
-    if not char or not hum or not root then return end
-
-    local effectiveReach = math.max((FeatureAI.Model.ActiveSize or Config.ModelScaleSize) + 4, 10)
-    local targets = GetNearbyNpcModels(effectiveReach)
-    if #targets == 0 then return end
-
-    local tool = EnsureToolEquipped(char, hum)
-    PerformSingleStrike(tool)
-end
-
-local function TriggerHitSpam()
-    if not Config.HitSpamEnabled or ScriptUnloaded then return end
-    local char, hum, root = GetRig()
-    if not char or not hum or not root then return end
-
-    local effectiveReach = math.max((FeatureAI.Model.ActiveSize or Config.ModelScaleSize) + 5, 11)
-    local targets = GetNearbyNpcModels(effectiveReach)
-    if #targets == 0 then return end
-
-    local tool = EnsureToolEquipped(char, hum)
-    local bursts = FeatureAI.Spam.ActiveBursts or 1
     for _ = 1, bursts do
-        if ScriptUnloaded or not Config.HitSpamEnabled then break end
-        PerformSingleStrike(tool)
-    end
-end
-
-local function StepModelSize(delta)
-    Config.ModelScaleSize = math.clamp(Config.ModelScaleSize + delta, Config.MinModelSize, Config.MaxModelSize)
-    TuneFeaturesByDeviceAI(0.016)
-    RefreshModelUI()
-    ApplyNpcModelScale()
-end
-
-local function CycleSpamMode()
-    Config.SpamModeIndex += 1
-    if Config.SpamModeIndex > #SpamModes then
-        Config.SpamModeIndex = 1
-    end
-    TuneFeaturesByDeviceAI(0.016)
-    RefreshModelUI()
-end
-
-local function CycleScanRange()
-    Config.ScanRangeIndex += 1
-    if Config.ScanRangeIndex > #ScanRanges then
-        Config.ScanRangeIndex = 1
-    end
-    Config.ScanRadius = ScanRanges[Config.ScanRangeIndex]
-    RefreshRangeUI()
-    ApplyNpcModelScale()
-end
-
--- ==========================================
--- 7. تسجيل المسار + تنقل فوري بضغطة زر للمكان المحفوظ
--- ==========================================
-
-local function GetSavedTargetCFrame()
-    return SavedSpots.QuickSpot or PathData.PointA or PathData.Waypoints[1] or AIState.LastStableCF
-end
-
-local function SaveCurrentQuickSpot()
-    local _, _, root = GetRig()
-    if not root then return end
-    SavedSpots.QuickSpot = root.CFrame
-    if not PathData.PointA then
-        PathData.PointA = root.CFrame
-    end
-    RefreshPathUI()
-end
-
-local function StartRecordingPathA()
-    local _, _, root = GetRig()
-    if not root then return end
-
-    SavedSpots.QuickSpot = root.CFrame
-    PathData.Recording = true
-    PathData.PointA = root.CFrame
-    PathData.PointB = nil
-    PathData.Waypoints = {root.CFrame}
-    PathData.LastRecordTick = os.clock()
-    RefreshPathUI()
-    RefreshFeatureStateUI("RecordA")
-end
-
-local function FinishRecordingPathB()
-    local _, _, root = GetRig()
-    if not root then return end
-
-    PathData.PointB = root.CFrame
-    PathData.Recording = false
-
-    local lastWP = PathData.Waypoints[#PathData.Waypoints]
-    if not lastWP or (root.Position - lastWP.Position).Magnitude > 1.5 then
-        table.insert(PathData.Waypoints, root.CFrame)
-    end
-
-    PathData.Waypoints = PruneHouseWaypoints(PathData.Waypoints)
-    RefreshPathUI()
-    RefreshFeatureStateUI("RecordA")
-end
-
-local function DeleteRecordedPath()
-    PathData.Recording = false
-    PathData.PointA = nil
-    PathData.PointB = nil
-    SavedSpots.QuickSpot = nil
-    PathData.Waypoints = {}
-    PathData.LastRecordTick = 0
-    RefreshPathUI()
-    RefreshFeatureStateUI("RecordA")
-end
-
-local function SampleRecordedPath()
-    if not PathData.Recording or IsMoving then return end
-    local _, hum, root = GetRig()
-    if not hum or not root then return end
-    if root.Position.Y < Config.VoidLimitY + 12 then return end
-
-    local now = os.clock()
-    if (now - PathData.LastRecordTick) < Config.PathSampleInterval then return end
-
-    local lastWP = PathData.Waypoints[#PathData.Waypoints]
-    if not lastWP or (root.Position - lastWP.Position).Magnitude >= Config.PathSampleDist then
-        PathData.LastRecordTick = now
-        table.insert(PathData.Waypoints, root.CFrame)
-        RefreshPathUI()
-    end
-end
-
--- ==========================================
--- 8. الاختفاء المحلي + كشف القريبين + الإنقاذ
--- ==========================================
-
-local function ApplyStealth(char, hidden)
-    if not char then return end
-    for _, desc in ipairs(char:GetDescendants()) do
-        if desc:IsA("BasePart") and desc.Name ~= "HumanoidRootPart" then
-            if hidden then
-                if SavedTransparency[desc] == nil then
-                    SavedTransparency[desc] = desc.LocalTransparencyModifier
-                end
-                pcall(function() desc.LocalTransparencyModifier = 1 end)
-            else
-                pcall(function() desc.LocalTransparencyModifier = SavedTransparency[desc] or 0 end)
-            end
-        elseif desc:IsA("Decal") or desc:IsA("Texture") then
-            if hidden then
-                if SavedTransparency[desc] == nil then
-                    SavedTransparency[desc] = desc.Transparency
-                end
-                pcall(function() desc.Transparency = 1 end)
-            else
-                pcall(function() desc.Transparency = SavedTransparency[desc] or 0 end)
-            end
-        end
-    end
-end
-
-local function ScanNearbyPlayers(radius)
-    local _, _, root = GetRig()
-    if not root then return {}, nil end
-
-    local maxRange = radius or Config.NearbyRadius
-    local list = {}
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character then
-            local pRoot = plr.Character:FindFirstChild("HumanoidRootPart")
-            local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
-            if pRoot and (not pHum or pHum.Health > 0) then
-                local d = (root.Position - pRoot.Position).Magnitude
-                if d <= maxRange then
-                    table.insert(list, {
-                        Player = plr,
-                        Distance = math.floor(d),
-                        CFrame = pRoot.CFrame
-                    })
-                end
-            end
-        end
-    end
-
-    table.sort(list, function(a, b) return a.Distance < b.Distance end)
-    return list, list[1]
-end
-
-local function RescueToSafeSpot()
-    local _, hum, root = GetRig()
-    ReleaseMove()
-
-    local targetCF = AIState.LastStableCF or GetSavedTargetCFrame()
-    if not targetCF then
-        local spawn = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
-        targetCF = spawn and (spawn.CFrame + Vector3.new(0, 4, 0)) or CFrame.new(0, 25, 0)
-    end
-
-    if root and root.Parent then
+        if unloaded then break end
         pcall(function()
-            root.CFrame = targetCF
-            ZeroVel(root)
-            if hum and hum.Parent then
-                hum:ChangeState(Enum.HumanoidStateType.Running)
-            end
+            if tool and tool.Activate then tool:Activate() end
+            VirtualUser:ClickButton1(Vector2.new(600, 400))
         end)
     end
 end
 
--- ==========================================
--- 9. إلغاء وحذف السكربت بالكامل
--- ==========================================
-
-local function UnloadEntireScript()
-    if ScriptUnloaded then return end
-    ScriptUnloaded = true
-    CancelMove = true
-    SessionCounter += 1
-    IsMoving = false
-
-    for _, c in ipairs(Connections) do
-        pcall(function() c:Disconnect() end)
-    end
-    Connections = {}
-
-    RestoreTempBypassParts()
-    ClearModelBoxes()
-    RestoreExpandedModels()
-    RestoreStrippedDetails()
-
-    for _, item in pairs(ShortcutButtons) do
-        if item and item.Button then
-            pcall(function() item.Button:Destroy() end)
+-- مسار وتنقل سريع
+local function pruneWP(list)
+    if #list <= 2 then return list end
+    local out = { list[1] }
+    for i = 2, #list - 1 do
+        if (list[i].Position - out[#out].Position).Magnitude >= 5.5 then
+            table.insert(out, list[i])
         end
     end
-    ShortcutButtons = {}
-
-    if LocalPlayer.Character then
-        ApplyStealth(LocalPlayer.Character, false)
-    end
-
-    local _, hum, root = GetRig()
-    if hum then
-        pcall(function()
-            hum.WalkSpeed = 16
-            if hum.UseJumpPower then hum.JumpPower = 50 else hum.JumpHeight = 7.2 end
-        end)
-    end
-    ZeroVel(root)
-
-    if ScreenGui and ScreenGui.Parent then
-        pcall(function() ScreenGui:Destroy() end)
-    end
+    table.insert(out, list[#list])
+    return out
 end
 
-Track(LocalPlayer.Idled:Connect(function()
-    if Config.AntiAFK and not ScriptUnloaded then
-        pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton2(Vector2.new())
-        end)
-    end
-end))
-
-Track(workspace.DescendantAdded:Connect(function(desc)
-    if ScriptUnloaded or not Config.StripDetailsVisibleSurface then return end
-    task.defer(function()
-        if not ScriptUnloaded and Config.StripDetailsVisibleSurface then
-            StripSingleInstanceDetail(desc)
+local function followWP(list)
+    local pts = pruneWP(list or {})
+    if #pts == 0 or unloaded then return end
+    local ch, h, r = rig()
+    if not ch or not h or not r then return end
+    sess += 1; local myS = sess
+    moving = true; stopMove = false
+    ensureSC("ReturnPath", "رجوع"); syncKey("ReturnPath", true)
+    for i = 1, #pts do
+        if stopMove or sess ~= myS or unloaded then break end
+        local cCh, cH, cR = rig()
+        if not cCh or not cH or not cR then break end
+        local tgt = Vector3.new(pts[i].Position.X, math.max(pts[i].Position.Y, cfg.VoidY + 25), pts[i].Position.Z)
+        local st = cR.Position
+        local dist = (tgt - st).Magnitude
+        local steps = math.clamp(math.ceil(dist / 7.5), 1, 55)
+        for s = 1, steps do
+            if stopMove or sess ~= myS or unloaded then break end
+            local nCh, nH, nR = rig()
+            if not nCh or not nH or not nR then break end
+            local np = st:Lerp(tgt, s / steps)
+            breachWalls(np, nCh)
+            zero(nR)
+            pcall(function()
+                nH:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
+                nR.CFrame = CFrame.new(np)
+            end)
+            task.wait(0.055)
         end
+    end
+    restoreWalls()
+    local _, eH, eR = rig()
+    zero(eR)
+    if eH then pcall(function() eH:ChangeState(Enum.HumanoidStateType.Running) end) end
+    if sess == myS then moving = false; stopMove = false; syncKey("ReturnPath", false) end
+end
+
+local function instantTP()
+    local tgtCF = savedSpot or pointA or waypoints[1] or safeCF
+    if not tgtCF or unloaded then return end
+    local ch, h, r = rig()
+    if not ch or not h or not r then return end
+    sess += 1; local myS = sess
+    moving = true; stopMove = false
+    ensureSC("InstantTP", "تنقل"); syncKey("InstantTP", true)
+    local dest = Vector3.new(tgtCF.Position.X, math.max(tgtCF.Position.Y, cfg.VoidY + 25), tgtCF.Position.Z)
+    local orig = r.Position
+    local hops = math.clamp(math.ceil((dest - orig).Magnitude / 16), 2, 12)
+    for i = 1, hops do
+        if stopMove or sess ~= myS or unloaded then break end
+        local cCh, cH, cR = rig()
+        if not cCh or not cH or not cR then break end
+        local p = orig:Lerp(dest, i / hops)
+        breachWalls(p, cCh)
+        zero(cR)
+        pcall(function() cH:ChangeState(Enum.HumanoidStateType.RunningNoPhysics); cR.CFrame = CFrame.new(p) end)
+        task.wait(0.03)
+    end
+    local _, fH, fR = rig()
+    if fR and not stopMove and sess == myS then
+        breachWalls(dest, lp.Character)
+        zero(fR)
+        pcall(function() fR.CFrame = CFrame.new(dest) * tgtCF.Rotation; if fH then fH:ChangeState(Enum.HumanoidStateType.Running) end end)
+    end
+    task.delay(0.12, function()
+        restoreWalls()
+        if sess == myS then moving = false; stopMove = false; syncKey("InstantTP", false) end
     end)
+end
+
+local function setStealth(ch, onStealth)
+    if not ch then return end
+    for _, d in ipairs(ch:GetDescendants()) do
+        if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+            pcall(function() d.LocalTransparencyModifier = onStealth and 1 or 0 end)
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            pcall(function() d.Transparency = onStealth and 1 or 0 end)
+        end
+    end
+end
+
+local function unloadAll()
+    if unloaded then return end
+    unloaded = true; stopMove = true; moving = false
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    conns = {}
+    restoreWalls(); clearExp(); restoreDetails()
+    for _, b in pairs(shortcuts) do if b then pcall(function() b:Destroy() end) end end
+    shortcuts = {}
+    if lp.Character then setStealth(lp.Character, false) end
+    local _, h, r = rig()
+    if h then pcall(function() h.WalkSpeed = 16; if h.UseJumpPower then h.JumpPower = 50 else h.JumpHeight = 7.2 end end) end
+    zero(r)
+    if gui then pcall(function() gui:Destroy() end) end
+end
+
+on(lp.Idled:Connect(function()
+    if cfg.AFK and not unloaded then pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end) end
+end))
+on(workspace.DescendantAdded:Connect(function(d)
+    if cfg.StripDetail and not unloaded then task.defer(function() if cfg.StripDetail and not unloaded then stripInst(d) end end) end
 end))
 
-local function SetupCharacterGuard(char)
-    if not char or ScriptUnloaded then return end
-    SavedTransparency = {}
-    MyDefaultSizes = {}
-
-    local hum = char:WaitForChild("Humanoid", 10)
-    local root = char:WaitForChild("HumanoidRootPart", 10)
-    if not hum or not root then return end
-
-    AIState.LastStableCF = root.CFrame
-    GuardMyCharacterModel(char)
-
-    if Config.StealthEnabled then
-        task.wait(0.2)
-        ApplyStealth(char, true)
-    end
-
-    Track(hum.StateChanged:Connect(function(_, newState)
-        if Config.AntiRagdoll and not ScriptUnloaded then
-            if newState == Enum.HumanoidStateType.Ragdoll or newState == Enum.HumanoidStateType.FallingDown then
-                pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
-            end
+local function hookChar(ch)
+    if not ch or unloaded then return end
+    mySizes = {}
+    local h = ch:WaitForChild("Humanoid", 8)
+    local r = ch:WaitForChild("HumanoidRootPart", 8)
+    if not h or not r then return end
+    safeCF = r.CFrame
+    if cfg.Stealth then task.wait(0.15); setStealth(ch, true) end
+    on(h.StateChanged:Connect(function(_, ns)
+        if cfg.Ragdoll and not unloaded and (ns == Enum.HumanoidStateType.Ragdoll or ns == Enum.HumanoidStateType.FallingDown) then
+            pcall(function() h:ChangeState(Enum.HumanoidStateType.Running) end)
         end
     end))
-
-    Track(RunService.Heartbeat:Connect(function(dt)
-        if ScriptUnloaded then return end
-        if not char.Parent or not hum.Parent or not root.Parent or hum.Health <= 0 then return end
-
+    on(RunService.Heartbeat:Connect(function()
+        if unloaded or not ch.Parent or not h.Parent or not r.Parent or h.Health <= 0 then return end
         local now = os.clock()
-        if (now - LastAiTuneTick) >= 0.75 then
-            LastAiTuneTick = now
-            TuneFeaturesByDeviceAI(dt)
+        if cfg.ProtectMe then
+            for _, p in ipairs(ch:GetChildren()) do
+                if p:IsA("BasePart") then
+                    if not mySizes[p] then mySizes[p] = p.Size end
+                    if p.Size ~= mySizes[p] then pcall(function() p.Size = mySizes[p] end) end
+                end
+            end
         end
-
-        GuardMyCharacterModel(char)
-        SampleRecordedPath()
-
-        if Config.StealthEnabled then
-            ApplyStealth(char, true)
+        if recording and not moving and (now - lastTick) >= 0.35 then
+            local lw = waypoints[#waypoints]
+            if not lw or (r.Position - lw.Position).Magnitude >= 6.0 then
+                lastTick = now; table.insert(waypoints, r.CFrame); updUI()
+            end
         end
-
-        if Config.ModelExpandEnabled and (now - LastModelTick) >= FeatureAI.Lag.ModelInterval then
-            LastModelTick = now
-            ApplyNpcModelScale()
-        end
-
-        if Config.AutoHitEnabled and (now - LastAutoHitTick) >= FeatureAI.Hit.ActiveInterval then
-            LastAutoHitTick = now
-            TriggerAutoHitIfTargetInModel()
-        end
-
-        if Config.HitSpamEnabled and (now - LastSpamTick) >= FeatureAI.Spam.ActiveInterval then
-            LastSpamTick = now
-            TriggerHitSpam()
-        end
-
-        if Config.AntiVoid and root.Position.Y < Config.VoidLimitY then
-            RegisterServerReaction(true)
-            RescueToSafeSpot()
+        if cfg.Stealth then setStealth(ch, true) end
+        if cfg.Expand and (now - lastScan) >= 1.1 then lastScan = now; applyExp() end
+        local sm = spamModes[cfg.SpamIdx] or spamModes[2]
+        if cfg.AutoHit and (now - lastHit) >= 0.24 then lastHit = now; strike(1) end
+        if cfg.Spam and (now - lastSpam) >= sm.d then lastSpam = now; strike(sm.b) end
+        if cfg.Void and r.Position.Y < cfg.VoidY then
+            local t = safeCF or savedSpot or pointA
+            if t then pcall(function() r.CFrame = t; zero(r) end) end
             return
         end
-
-        if Config.AntiFling and not IsMoving then
-            local vel = root.AssemblyLinearVelocity
-            local mag = vel.Magnitude
-            if mag > 85 or mag ~= mag then
-                ZeroVel(root)
-                RegisterServerReaction(true)
-                if AIState.LastStableCF then
-                    pcall(function() root.CFrame = AIState.LastStableCF end)
-                end
-            end
+        if cfg.Fling and not moving then
+            local v = r.AssemblyLinearVelocity.Magnitude
+            if v > 85 or v ~= v then zero(r); if safeCF then pcall(function() r.CFrame = safeCF end) end end
         end
-
-        if not IsMoving and (now - AIState.LastMoveEnd) > 0.7 and root.Position.Y > Config.VoidLimitY + 12 then
-            local st = hum:GetState()
-            if st == Enum.HumanoidStateType.Running or st == Enum.HumanoidStateType.Landed then
-                AIState.LastStableCF = root.CFrame
-            end
-        end
-
-        if not IsMoving then
-            if Config.SafeSpeedEnabled and hum.WalkSpeed ~= Config.SafeSpeedValue then
-                hum.WalkSpeed = Config.SafeSpeedValue
-            end
-            if Config.SafeJumpEnabled then
-                if hum.UseJumpPower then
-                    if hum.JumpPower ~= Config.SafeJumpValue then
-                        hum.JumpPower = Config.SafeJumpValue
-                    end
-                else
-                    local h = Config.SafeJumpValue / 7.2
-                    if math.abs(hum.JumpHeight - h) > 0.15 then
-                        hum.JumpHeight = h
-                    end
-                end
+        if not moving and r.Position.Y > cfg.VoidY + 12 then
+            safeCF = r.CFrame
+            if cfg.SpeedOn and h.WalkSpeed ~= cfg.SpeedVal then h.WalkSpeed = cfg.SpeedVal end
+            if cfg.JumpOn then
+                if h.UseJumpPower then if h.JumpPower ~= cfg.JumpVal then h.JumpPower = cfg.JumpVal end end
             end
         end
     end))
 end
 
-if LocalPlayer.Character then
-    task.spawn(SetupCharacterGuard, LocalPlayer.Character)
+if lp.Character then task.spawn(hookChar, lp.Character) end
+on(lp.CharacterAdded:Connect(function(ch) moving = false; restoreWalls(); task.spawn(hookChar, ch) end))
+
+-- واجهة خفيفة
+if CoreGui:FindFirstChild("SimLiteUI") then CoreGui.SimLiteUI:Destroy() end
+gui = Instance.new("ScreenGui"); gui.Name = "SimLiteUI"; gui.Parent = CoreGui; gui.ResetOnSpawn = false
+holdCut = Instance.new("Frame"); holdCut.Size = UDim2.new(1, 0, 1, 0); holdCut.BackgroundTransparency = 1; holdCut.Parent = gui
+
+local ico = Instance.new("ImageButton")
+ico.Size = UDim2.new(0, 50, 0, 50); ico.Position = UDim2.new(0.06, 0, 0.35, 0)
+ico.BackgroundColor3 = Color3.fromRGB(24, 24, 34); ico.Image = "rbxassetid://6031097225"
+ico.ImageColor3 = Color3.fromRGB(185, 115, 255); ico.ScaleType = Enum.ScaleType.Fit
+ico.Active = true; ico.Draggable = true; ico.Parent = gui
+Instance.new("UICorner", ico).CornerRadius = UDim.new(1, 0)
+
+local win = Instance.new("Frame")
+win.Size = UDim2.new(0, 330, 0, 430); win.Position = UDim2.new(0.5, -165, 0.14, 0)
+win.BackgroundColor3 = Color3.fromRGB(18, 18, 24); win.Active = true; win.Draggable = true; win.Visible = false; win.Parent = gui
+Instance.new("UICorner", win).CornerRadius = UDim.new(0, 12)
+
+local hdr = Instance.new("Frame"); hdr.Size = UDim2.new(1, 0, 0, 38); hdr.BackgroundColor3 = Color3.fromRGB(28, 28, 38); hdr.Parent = win
+Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 12)
+local ttl = Instance.new("TextLabel"); ttl.Size = UDim2.new(1, -44, 1, 0); ttl.Position = UDim2.new(0, 10, 0, 0); ttl.BackgroundTransparency = 1
+ttl.Text = "⚡ محاكاة الجريمة (نسخة خفيفة)"; ttl.TextColor3 = Color3.fromRGB(255, 255, 255); ttl.Font = Enum.Font.GothamBold; ttl.TextSize = 13; ttl.TextXAlignment = Enum.TextXAlignment.Left; ttl.Parent = hdr
+local cls = Instance.new("TextButton"); cls.Size = UDim2.new(0, 28, 0, 28); cls.Position = UDim2.new(1, -34, 0.5, -14)
+cls.BackgroundColor3 = Color3.fromRGB(145, 55, 255); cls.Text = "×"; cls.TextColor3 = Color3.fromRGB(255, 255, 255); cls.Font = Enum.Font.GothamBold; cls.Parent = hdr
+Instance.new("UICorner", cls).CornerRadius = UDim.new(0, 8)
+local function togWin() win.Visible = not win.Visible end
+ico.MouseButton1Click:Connect(togWin); cls.MouseButton1Click:Connect(togWin)
+
+local tabs = Instance.new("ScrollingFrame"); tabs.Size = UDim2.new(1, -12, 0, 32); tabs.Position = UDim2.new(0, 6, 0, 42)
+tabs.BackgroundTransparency = 1; tabs.ScrollBarThickness = 2; tabs.CanvasSize = UDim2.new(0, 560, 0, 32); tabs.Parent = win
+local tLay = Instance.new("UIListLayout"); tLay.FillDirection = Enum.FillDirection.Horizontal; tLay.Padding = UDim.new(0, 5); tLay.Parent = tabs
+
+local body = Instance.new("Frame"); body.Size = UDim2.new(1, -12, 1, -80); body.Position = UDim2.new(0, 6, 0, 78); body.BackgroundTransparency = 1; body.Parent = win
+local pages, tBtns = {}, {}
+
+local function mkPage(n)
+    local p = Instance.new("ScrollingFrame"); p.Size = UDim2.new(1, 0, 1, 0); p.BackgroundTransparency = 1
+    p.ScrollBarThickness = 3; p.CanvasSize = UDim2.new(0, 0, 0, 620); p.Visible = false; p.Parent = body
+    local l = Instance.new("UIListLayout"); l.Padding = UDim.new(0, 6); l.SortOrder = Enum.SortOrder.LayoutOrder; l.Parent = p
+    pages[n] = p; return p
 end
 
-Track(LocalPlayer.CharacterAdded:Connect(function(char)
-    ReleaseMove()
-    task.spawn(SetupCharacterGuard, char)
-end))
-
--- ==========================================
--- 10. تنقل فوري بضغطة زر + اختراق جدران قوي + حماية من الرصد
--- ==========================================
-
-local function FollowExactWaypoints(pointsList)
-    local effectivePoints = PruneHouseWaypoints(pointsList or {})
-    if #effectivePoints == 0 or ScriptUnloaded then return end
-
-    if IsMoving then
-        CancelMove = true
-        task.wait(0.08)
-    end
-
-    local char, hum, root = GetRig()
-    if not char or not hum or not root then
-        ReleaseMove()
-        return
-    end
-
-    SessionCounter += 1
-    local mySession = SessionCounter
-    IsMoving = true
-    CancelMove = false
-    EnsureShortcutExists("ReturnPath", "رجوع", Color3.fromRGB(45, 180, 115))
-    RefreshFeatureStateUI("ReturnPath")
-
-    task.delay(Config.MaxMoveSec, function()
-        if IsMoving and SessionCounter == mySession then
-            CancelMove = true
-            ReleaseMove()
-            RefreshFeatureStateUI("ReturnPath")
-        end
-    end)
-
-    RefreshSpeedProfile()
-
-    local snapCount = 0
-    local serverReacted = false
-
-    for idx = 1, #effectivePoints do
-        if CancelMove or SessionCounter ~= mySession or ScriptUnloaded then break end
-
-        local wpCF = effectivePoints[idx]
-        local cChar, cHum, cRoot = GetRig()
-        if not cChar or not cHum or not cRoot then break end
-
-        local exactY = math.max(wpCF.Position.Y, Config.VoidLimitY + 25)
-        local targetPos = Vector3.new(wpCF.Position.X, exactY, wpCF.Position.Z)
-        local startPos = cRoot.Position
-        local segDist = (targetPos - startPos).Magnitude
-
-        if segDist < 2.2 and idx < #effectivePoints then
-            continue
-        end
-
-        if segDist > 1.8 then
-            local stepSize = math.max(AIState.ActiveStep, 6.5)
-            local stepDelay = AIState.ActiveDelay
-            local steps = math.clamp(math.ceil(segDist / stepSize), 1, 75)
-
-            for s = 1, steps do
-                if CancelMove or SessionCounter ~= mySession or ScriptUnloaded then break end
-
-                local nChar, nHum, nRoot = GetRig()
-                if not nChar or not nHum or not nRoot then break end
-
-                local alpha = s / steps
-                local nextPos = startPos:Lerp(targetPos, alpha)
-                nextPos = Vector3.new(nextPos.X, math.max(nextPos.Y, Config.VoidLimitY + 25), nextPos.Z)
-
-                ApplyStrongWallBreach(nextPos, nChar)
-
-                if s > 2 then
-                    local gap = (nRoot.Position - nextPos).Magnitude
-                    if gap > (stepSize * 3.2) then
-                        snapCount += 1
-                        serverReacted = true
-                        RegisterServerReaction(true)
-                        stepSize = math.max(AIState.ActiveStep, 4.5)
-                        stepDelay = math.min(0.11, AIState.ActiveDelay + 0.015)
-                        if snapCount >= 3 then break end
-                    end
-                end
-
-                ZeroVel(nRoot)
-                pcall(function()
-                    if Config.AntiDetectStealthPulse and nHum then
-                        nHum:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
-                    end
-                    if Config.AntiExposeOnReturn then
-                        local lookTarget = Vector3.new(targetPos.X, nextPos.Y, targetPos.Z)
-                        if (lookTarget - nextPos).Magnitude > 0.08 then
-                            nRoot.CFrame = CFrame.lookAt(nextPos, lookTarget)
-                        else
-                            nRoot.CFrame = CFrame.new(nextPos)
-                        end
-                    else
-                        nRoot.CFrame = CFrame.new(nextPos)
-                    end
-                end)
-
-                task.wait(stepDelay)
-            end
-        end
-
-        if snapCount >= 3 then break end
-    end
-
-    RegisterServerReaction(serverReacted)
-
-    local _, eHum, eRoot = GetRig()
-    ZeroVel(eRoot)
-    RestoreTempBypassParts()
-    if eHum and eHum.Parent then
-        pcall(function() eHum:ChangeState(Enum.HumanoidStateType.Running) end)
-    end
-    AIState.LastMoveEnd = os.clock()
-
-    if eRoot and eRoot.Position.Y > Config.VoidLimitY + 12 then
-        AIState.LastStableCF = eRoot.CFrame
-    end
-
-    if SessionCounter == mySession then
-        ReleaseMove()
-        RefreshFeatureStateUI("ReturnPath")
-    end
-end
-
-local function InstantTeleportToSavedSpot()
-    local targetCF = GetSavedTargetCFrame()
-    if not targetCF or ScriptUnloaded then return end
-
-    local char, hum, root = GetRig()
-    if not char or not hum or not root then return end
-
-    if IsMoving then
-        CancelMove = true
-        task.wait(0.05)
-    end
-
-    SessionCounter += 1
-    local mySession = SessionCounter
-    IsMoving = true
-    CancelMove = false
-    EnsureShortcutExists("InstantTP", "تنقل", Color3.fromRGB(255, 195, 45))
-    RefreshFeatureStateUI("InstantTP")
-
-    local exactY = math.max(targetCF.Position.Y, Config.VoidLimitY + 25)
-    local finalPos = Vector3.new(targetCF.Position.X, exactY, targetCF.Position.Z)
-    local startPos = root.Position
-    local totalDist = (finalPos - startPos).Magnitude
-
-    -- خطوات قصيرة محمية ضد الرصد مع اختراق جدران قوي
-    local hopCount = math.clamp(math.ceil(totalDist / 14), 2, 18)
-    for h = 1, hopCount do
-        if CancelMove or SessionCounter ~= mySession or ScriptUnloaded then break end
-        local cChar, cHum, cRoot = GetRig()
-        if not cChar or not cHum or not cRoot then break end
-
-        local alpha = h / hopCount
-        local stepPos = startPos:Lerp(finalPos, alpha)
-        stepPos = Vector3.new(stepPos.X, math.max(stepPos.Y, Config.VoidLimitY + 25), stepPos.Z)
-
-        ApplyStrongWallBreach(stepPos, cChar)
-        ZeroVel(cRoot)
-
-        pcall(function()
-            if Config.AntiDetectStealthPulse then
-                cHum:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
-            end
-            cRoot.CFrame = CFrame.new(stepPos) * targetCF.Rotation
-        end)
-
-        task.wait(0.035)
-    end
-
-    local _, fHum, fRoot = GetRig()
-    if fRoot and not CancelMove and SessionCounter == mySession then
-        ApplyStrongWallBreach(finalPos, LocalPlayer.Character)
-        ZeroVel(fRoot)
-        pcall(function()
-            fRoot.CFrame = CFrame.new(finalPos) * targetCF.Rotation
-            if fHum then
-                fHum:ChangeState(Enum.HumanoidStateType.Running)
-            end
-        end)
-    end
-
-    task.delay(0.15, function()
-        RestoreTempBypassParts()
-        if SessionCounter == mySession then
-            IsMoving = false
-            CancelMove = false
-            AIState.LastMoveEnd = os.clock()
-            if fRoot and fRoot.Position.Y > Config.VoidLimitY + 12 then
-                AIState.LastStableCF = fRoot.CFrame
-            end
-            RefreshFeatureStateUI("InstantTP")
-        end
-    end)
-end
-
-local function ReturnAlongSamePath()
-    if #PathData.Waypoints == 0 then
-        InstantTeleportToSavedSpot()
-        return
-    end
-    local pruned = PruneHouseWaypoints(PathData.Waypoints)
-    local reversed = {}
-    for i = #pruned, 1, -1 do
-        table.insert(reversed, pruned[i])
-    end
-    FollowExactWaypoints(reversed)
-end
-
-local function ForwardAlongSamePath()
-    if #PathData.Waypoints == 0 then return end
-    FollowExactWaypoints(PathData.Waypoints)
-end
-
--- ==========================================
--- 11. الأيقونة العائمة الصغيرة + حاوية الاختصارات + واجهة التحكم
--- ==========================================
-
-if CoreGui:FindFirstChild("CriminalSim_InstantBreachUI") then
-    CoreGui.CriminalSim_InstantBreachUI:Destroy()
-end
-
-ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "CriminalSim_InstantBreachUI"
-ScreenGui.Parent = CoreGui
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-ShortcutsHolder = Instance.new("Frame")
-ShortcutsHolder.Name = "FeatureShortcutsHolder"
-ShortcutsHolder.Size = UDim2.new(1, 0, 1, 0)
-ShortcutsHolder.BackgroundTransparency = 1
-ShortcutsHolder.Parent = ScreenGui
-
-local IconButton = Instance.new("ImageButton")
-IconButton.Name = "FloatingIconBtn"
-IconButton.Size = UDim2.new(0, 54, 0, 54)
-IconButton.Position = UDim2.new(0.06, 0, 0.35, 0)
-IconButton.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
-IconButton.BorderSizePixel = 0
-IconButton.Active = true
-IconButton.Draggable = true
-IconButton.Image = "rbxassetid://6031097225"
-IconButton.ImageColor3 = Color3.fromRGB(185, 115, 255)
-IconButton.ScaleType = Enum.ScaleType.Fit
-IconButton.Parent = ScreenGui
-Instance.new("UICorner", IconButton).CornerRadius = UDim.new(1, 0)
-
-local IconStroke = Instance.new("UIStroke")
-IconStroke.Color = Color3.fromRGB(145, 55, 255)
-IconStroke.Thickness = 2.5
-IconStroke.Parent = IconButton
-
-local IconPad = Instance.new("UIPadding")
-IconPad.PaddingTop = UDim.new(0, 10)
-IconPad.PaddingBottom = UDim.new(0, 10)
-IconPad.PaddingLeft = UDim.new(0, 10)
-IconPad.PaddingRight = UDim.new(0, 10)
-IconPad.Parent = IconButton
-
-local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.new(0, 345, 0, 470)
-MainFrame.Position = UDim2.new(0.5, -172.5, 0.12, 0)
-MainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
-MainFrame.BorderSizePixel = 0
-MainFrame.Active = true
-MainFrame.Draggable = true
-MainFrame.Visible = false
-MainFrame.Parent = ScreenGui
-Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 12)
-
-local Stroke = Instance.new("UIStroke")
-Stroke.Color = Color3.fromRGB(145, 55, 255)
-Stroke.Thickness = 2
-Stroke.Parent = MainFrame
-
-local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 42)
-Header.BackgroundColor3 = Color3.fromRGB(26, 26, 36)
-Header.BorderSizePixel = 0
-Header.Parent = MainFrame
-Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
-
-local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Size = UDim2.new(1, -50, 1, 0)
-TitleLabel.Position = UDim2.new(0, 12, 0, 0)
-TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "⚡ محاكاة الجريمة | تنقل واختراق جدران"
-TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-TitleLabel.Font = Enum.Font.GothamBold
-TitleLabel.TextSize = 14
-TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-TitleLabel.Parent = Header
-
-local HideBtn = Instance.new("TextButton")
-HideBtn.Size = UDim2.new(0, 30, 0, 30)
-HideBtn.Position = UDim2.new(1, -36, 0.5, -15)
-HideBtn.BackgroundColor3 = Color3.fromRGB(145, 55, 255)
-HideBtn.Text = "×"
-HideBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-HideBtn.Font = Enum.Font.GothamBold
-HideBtn.TextSize = 18
-HideBtn.Parent = Header
-Instance.new("UICorner", HideBtn).CornerRadius = UDim.new(0, 8)
-
-local function ToggleMenu()
-    MainFrame.Visible = not MainFrame.Visible
-    IconStroke.Color = MainFrame.Visible and Color3.fromRGB(50, 220, 130) or Color3.fromRGB(145, 55, 255)
-end
-
-IconButton.MouseButton1Click:Connect(ToggleMenu)
-HideBtn.MouseButton1Click:Connect(ToggleMenu)
-
-local TabBar = Instance.new("ScrollingFrame")
-TabBar.Size = UDim2.new(1, -16, 0, 36)
-TabBar.Position = UDim2.new(0, 8, 0, 48)
-TabBar.BackgroundTransparency = 1
-TabBar.ScrollBarThickness = 2
-TabBar.CanvasSize = UDim2.new(0, 735, 0, 36)
-TabBar.Parent = MainFrame
-
-local TabLayout = Instance.new("UIListLayout")
-TabLayout.FillDirection = Enum.FillDirection.Horizontal
-TabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-TabLayout.Padding = UDim.new(0, 6)
-TabLayout.Parent = TabBar
-
-local PagesContainer = Instance.new("Frame")
-PagesContainer.Size = UDim2.new(1, -16, 1, -94)
-PagesContainer.Position = UDim2.new(0, 8, 0, 88)
-PagesContainer.BackgroundTransparency = 1
-PagesContainer.Parent = MainFrame
-
-local Pages, TabButtons = {}, {}
-
-local function CreatePage(name)
-    local page = Instance.new("ScrollingFrame")
-    page.Name = name
-    page.Size = UDim2.new(1, 0, 1, 0)
-    page.BackgroundTransparency = 1
-    page.ScrollBarThickness = 4
-    page.CanvasSize = UDim2.new(0, 0, 0, 780)
-    page.Visible = false
-    page.Parent = PagesContainer
-
-    local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 7)
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Parent = page
-
-    Pages[name] = page
-    return page
-end
-
-local function CreateTabButton(name, label)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 100, 0, 32)
-    btn.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
-    btn.Text = label
-    btn.TextColor3 = Color3.fromRGB(220, 220, 235)
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 12
-    btn.Parent = TabBar
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-
-    btn.MouseButton1Click:Connect(function()
-        for pName, pFrame in pairs(Pages) do
-            pFrame.Visible = (pName == name)
-        end
-        for tName, tBtn in pairs(TabButtons) do
-            tBtn.BackgroundColor3 = (tName == name) and Color3.fromRGB(145, 55, 255) or Color3.fromRGB(35, 35, 48)
-        end
-    end)
-
-    TabButtons[name] = btn
-    return btn
-end
-
-local function AddActionBtn(parent, text, bgColor, onClick)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -6, 0, 36)
-    b.BackgroundColor3 = bgColor
-    b.Text = text
-    b.TextColor3 = Color3.fromRGB(255, 255, 255)
-    b.Font = Enum.Font.GothamSemibold
-    b.TextSize = 12
-    b.Parent = parent
+local function mkTab(n, lbl)
+    local b = Instance.new("TextButton"); b.Size = UDim2.new(0, 90, 0, 28); b.BackgroundColor3 = Color3.fromRGB(36, 36, 48)
+    b.Text = lbl; b.TextColor3 = Color3.fromRGB(230, 230, 240); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Parent = tabs
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
     b.MouseButton1Click:Connect(function()
-        onClick(b)
+        for k, f in pairs(pages) do f.Visible = (k == n) end
+        for k, tb in pairs(tBtns) do tb.BackgroundColor3 = (k == n) and Color3.fromRGB(145, 55, 255) or Color3.fromRGB(36, 36, 48) end
     end)
+    tBtns[n] = b
+end
+
+local function mkBtn(par, txt, col, fn)
+    local b = Instance.new("TextButton"); b.Size = UDim2.new(1, -4, 0, 34); b.BackgroundColor3 = col
+    b.Text = txt; b.TextColor3 = Color3.fromRGB(255, 255, 255); b.Font = Enum.Font.GothamSemibold; b.TextSize = 12; b.Parent = par
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    b.MouseButton1Click:Connect(function() fn(b) end)
     return b
 end
 
-local function AddToggleBtn(parent, labelText, initialState, onToggle)
-    local state = initialState
-    local function refresh(btn)
-        btn.Text = labelText .. (state and " : مفعل ✅" or " : مطفأ ❌")
-        btn.BackgroundColor3 = state and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
+local function mkTog(par, lbl, st, fn)
+    local s = st
+    local function paint(b)
+        b.Text = lbl .. (s and " : مفعل ✅" or " : مطفأ ❌")
+        b.BackgroundColor3 = s and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
     end
-    local btn = AddActionBtn(parent, labelText, Color3.fromRGB(45, 45, 60), function(self)
-        state = not state
-        refresh(self)
-        onToggle(state)
-    end)
-    refresh(btn)
-    return btn
+    local b = mkBtn(par, lbl, Color3.fromRGB(45, 45, 60), function(self) s = not s; paint(self); fn(s) end)
+    paint(b); return b
 end
 
-local function CreateBoundFeatureBtn(parent, ke
+local function mkBound(par, k, short, lbl, getFn, setFn)
+    local b = mkBtn(par, lbl, Color3.fromRGB(45, 45, 60), function() setFeat(k, not getFn()) end)
+    bindings[k] = {
+        btn = b, short = short, lbl = lbl, get = getFn,
+        fn = setFn, set = function(v) setFeat(k, v) end
+    }
+    syncKey(k, getFn())
+    return b
+end
+
+local pQuick = mkPage("Quick")
+local pLag = mkPage("Lag")
+local pTP = mkPage("TP")
+local pCmb = mkPage("Cmb")
+local pPly = mkPage("Ply")
+local pPrt = mkPage("Prt")
+
+mkTab("Quick", "🎛️ سريعة")
+mkTab("Lag", "📉 لاگ")
+mkTab("TP", "🛤️ تنقل")
+mkTab("Cmb", "⚔️ ضرب")
+mkTab("Ply", "⚡ حركة")
+mkTab("Prt", "🛡️ حماية")
+pages["Quick"].Visible = true; tBtns["Quick"].BackgroundColor3 = Color3.fromRGB(145, 55, 255)
+
+-- سريعة
+mkBound(pQuick, "InstantTP", "تنقل", "⚡ تنقل فوري للمكان المحفوظ", function() return moving end, function(v)
+    if v then task.spawn(instantTP) else stopMove = true; moving = false; restoreWalls() end
+end)
+mkBound(pQuick, "Expand", "مجسم", "🧊 مكبر مجسم NPC", function() return cfg.Expand end, function(v) cfg.Expand = v; applyExp() end)
+mkBound(pQuick, "AutoHit", "ضرب", "⚔️ ضرب تلقائي", function() return cfg.AutoHit end, function(v) cfg.AutoHit = v end)
+mkBound(pQuick, "Spam", "اسبام", "⚡ اسبام ضرب", function() return cfg.Spam end, function(v) cfg.Spam = v end)
+mkBound(pQuick, "Stealth", "اختفاء", "👻 اختفاء محلي", function() return cfg.Stealth end, function(v) cfg.Stealth = v; if lp.Character then setStealth(lp.Character, v) end end)
+mkBound(pQuick, "Speed", "سرعة", "🏃 سرعة آمنة (19)", function() return cfg.SpeedOn end, function(v) cfg.SpeedOn = v; local _, h = rig(); if h and not v then h.WalkSpeed = 16 end end)
+mkBound(pQuick, "Jump", "قفز", "🦘 قفز آمن (54)", function() return cfg.JumpOn end, function(v) cfg.JumpOn = v; local _, h = rig(); if h and not v and h.UseJumpPower then h.JumpPower = 50 end end)
+mkBound(pQuick, "RecordA", "مسارA", "📍 تسجيل من A", function() return recording end, function(v)
+    local _, _, r = rig(); if not r then return end
+    if v then recording = true; pointA = r.CFrame; savedSpot = r.CFrame; waypoints = { r.CFrame } else recording = false; waypoints = pruneWP(waypoints) end
+    updUI()
+end)
+mkBound(pQuick, "ReturnPath", "رجوع", "↩️ رجوع بالمسار", function() return moving end, function(v)
+    if v then
+        if #waypoints == 0 then task.spawn(instantTP)
+        else
+            local rev = {}; for i = #waypoints, 1, -1 do table.insert(rev, waypoints[i]) end
+            task.spawn(function() followWP(rev) end)
+        end
+    else stopMove = true; moving = false; restoreWalls() end
+end)
+
+-- لاگ
+mkTog(pLag, "✨ إزالة التفاصيل والسطح واضح", cfg.StripDetail, function(v)
+    cfg.StripDetail = v; if v then runStripLight() else restoreDetails() end
+end)
+local rngB = mkBtn(pLag, "", Color3.fromRGB(55, 95, 165), function(b)
+    rangeIdx = (rangeIdx % #ranges) + 1; cfg.Range = ranges[rangeIdx]
+    b.Text = "📡 مدى الكشف: " .. cfg.Range .. "m"; applyExp()
+end)
+rngB.Text = "📡 مدى الكشف: " .. cfg.Range .. "m"
+
+-- تنقل
+mkBtn(pTP, "📌 حفظ مكاني الحالي", Color3.fromRGB(65, 120, 210), function(b)
+    local _, _, r = rig(); if r then savedSpot = r.CFrame; if not pointA then pointA = r.CFrame end; b.Text = "📌 تم الحفظ ✅"; task.wait(1); b.Text = "📌 حفظ مكاني الحالي" end
+end)
+mkBtn(pTP, "⚡ تنقل فوري للمكان المحفوظ", Color3.fromRGB(220, 155, 35), function() task.spawn(instantTP) end)
+mkTog(pTP, "🧱 اختراق جدران قوي", cfg.WallBreach, function(v) cfg.WallBreach = v; if not v then restoreWalls() end end)
+local wpInfo = mkBtn(pTP, "", Color3.fromRGB(42, 46, 62), function() end)
+table.insert(uiUpdaters, function() wpInfo.Text = "📌 نقاط المسار: " .. #waypoints .. (recording and " (يسجل)" or "") end)
+updUI()
+mkBtn(pTP, "↩️ رجوع بنفس المسار", Color3.fromRGB(35, 145, 90), function()
+    if #waypoints > 0 then
+        local rev = {}; for i = #waypoints, 1, -1 do table.insert(rev, waypoints[i]) end
+        task.spawn(function() followWP(rev) end)
+    else task.spawn(instantTP) end
+end)
+mkBtn(pTP, "🗑️ حذف المسار وحذف السكربت", Color3.fromRGB(195, 42, 58), function() unloadAll() end)
+
+-- ضرب
+mkTog(pCmb, "🧊 مكبر مجسم NPC", cfg.Expand, function(v) setFeat("Expand", v) end)
+mkTog(pCmb, "⚔️ ضرب تلقائي", cfg.AutoHit, function(v) setFeat("AutoHit", v) end)
+mkTog(pCmb, "⚡ اسبام ضرب", cfg.Spam, function(v) setFeat("Spam", v) end)
+local szB = mkBtn(pCmb, "", Color3.fromRGB(55, 50, 82), function(b)
+    cfg.Size = (cfg.Size >= 20) and 5 or (cfg.Size + 2)
+    b.Text = "📐 حجم المجسم: " .. cfg.Size .. " (اضغط للتغيير)"; applyExp()
+end)
+szB.Text = "📐 حجم المجسم: " .. cfg.Size .. " (اضغط للتغيير)"
+local smB = mkBtn(pCmb, "", Color3.fromRGB(145, 65, 45), function(b)
+    cfg.SpamIdx = (cfg.SpamIdx % #spamModes) + 1
+    b.Text = "🔥 قوة الاسبام: " .. spamModes[cfg.SpamIdx].n
+end)
+smB.Text = "🔥 قوة الاسبام: " .. spamModes[cfg.SpamIdx].n
+
+-- حركة
+mkTog(pPly, "سرعة آمنة (19)", cfg.SpeedOn, function(v) setFeat("Speed", v) end)
+mkTog(pPly, "قفز آمن (54)", cfg.JumpOn, function(v) setFeat("Jump", v) end)
+
+-- حماية
+mkTog(pPrt, "👻 اختفاء محلي", cfg.Stealth, function(v) setFeat("Stealth", v) end)
+mkTog(pPrt, "حماية الفويد", cfg.Void, function(v) cfg.Void = v end)
+mkTog(pPrt, "حماية السقوط", cfg.Ragdoll, function(v) cfg.Ragdoll = v end)
+mkTog(pPrt, "ضد القذف", cfg.Fling, function(v) cfg.Fling = v end)
+mkTog(pPrt, "منع الخمول AFK", cfg.AFK, function(v) cfg.AFK = v end)
+mkBtn(pPrt, "🛑 إيقاف الحركة", Color3.fromRGB(130, 60, 165), function() stopMove = true; sess += 1; moving = false; restoreWalls() end)
