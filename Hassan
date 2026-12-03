@@ -1,5 +1,5 @@
--- [[ CRIMINAL SIMULATOR - LAG TAB & DETAIL-STRIPPED VISIBLE SURFACES ]] --
--- قائمة لاگ جديدة + إزالة التفاصيل والواقعية مع إبقاء الأسطح واضحة ومشافة + ذكاء كل ميزة
+-- [[ CRIMINAL SIMULATOR - FIXED UI, PERSISTENT SHORTCUTS & TWO-WAY SYNC ]] --
+-- واجهة مصححة بالكامل + اختصار يبقى على الشاشة + تفعيل وإطفاء متبادل بين الاختصار والميزة الرئيسية
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -29,7 +29,7 @@ local Config = {
     AntiVoid = true,
     AISmartSlowdown = true,
     AdaptiveLagAI = true,
-    StripDetailsVisibleSurface = false, -- إزالة التفاصيل والواقعية مع إبقاء السطح واضحاً
+    StripDetailsVisibleSurface = false,
     StealthEnabled = false,
     ModelExpandEnabled = false,
     AutoHitEnabled = false,
@@ -103,17 +103,16 @@ local SavedTransparency = {}
 local ExpandedModelParts = {}
 local ModelBoxes = {}
 local MyDefaultSizes = {}
-local LinkedMiniButtons = {}
-local FeatureControllers = {}
+local ShortcutButtons = {}
+local FeatureBindings = {}
 local SavedPartDetails = {}
 local SavedDetailObjects = {}
-local DetailScanQueue = {}
 local DetailScanActive = false
 local IsMoving = false
 local CancelMove = false
 local ScriptUnloaded = false
 local SessionCounter = 0
-local MiniBtnCounter = 0
+local ShortcutCounter = 0
 local LastModelTick = 0
 local LastAutoHitTick = 0
 local LastSpamTick = 0
@@ -125,7 +124,7 @@ local ModelUiUpdater = nil
 local RangeUiUpdater = nil
 local LagUiUpdater = nil
 local ScreenGui = nil
-local MiniButtonsContainer = nil
+local ShortcutsHolder = nil
 
 local function Track(conn)
     table.insert(Connections, conn)
@@ -216,7 +215,7 @@ end
 -- 1. إزالة التفاصيل والواقعية مع إبقاء السطح واضحاً ومشافاً
 -- ==========================================
 
-local function IsCharOrGuiDescendant(inst)
+local function IsProtectedDescendant(inst)
     if not inst then return false end
     if LocalPlayer.Character and inst:IsDescendantOf(LocalPlayer.Character) then return true end
     if inst:IsDescendantOf(CoreGui) then return true end
@@ -224,7 +223,7 @@ local function IsCharOrGuiDescendant(inst)
 end
 
 local function StripSingleInstanceDetail(inst)
-    if not inst or not inst.Parent or IsCharOrGuiDescendant(inst) then return end
+    if not inst or not inst.Parent or IsProtectedDescendant(inst) then return end
 
     if inst:IsA("BasePart") then
         if not SavedPartDetails[inst] then
@@ -236,12 +235,10 @@ local function StripSingleInstanceDetail(inst)
             }
         end
         pcall(function()
-            -- يزيل خامات التفاصيل والانعكاسات الواقعية ويبقي السطح واضحاً ومشافاً
             if inst.Material ~= Enum.Material.SmoothPlastic and inst.Material ~= Enum.Material.Plastic then
                 inst.Material = Enum.Material.SmoothPlastic
             end
             inst.Reflectance = 0
-            -- إذا كان السطح مخفياً بالكامل أو شفافيته تتجاوز 0.65 نبقيه ضمن مدى واضح ومشاف
             if inst.Transparency > 0.65 then
                 inst.Transparency = 0.35
             end
@@ -267,7 +264,6 @@ local function StripSingleInstanceDetail(inst)
 end
 
 local function RestoreStrippedDetails()
-    DetailScanQueue = {}
     DetailScanActive = false
 
     for inst, saved in pairs(SavedDetailObjects) do
@@ -298,8 +294,7 @@ local function RestoreStrippedDetails()
 end
 
 local function StartChunkedDetailStrip()
-    if not Config.StripDetailsVisibleSurface or ScriptUnloaded then return end
-    if DetailScanActive then return end
+    if not Config.StripDetailsVisibleSurface or ScriptUnloaded or DetailScanActive then return end
     DetailScanActive = true
 
     task.spawn(function()
@@ -383,71 +378,81 @@ local function TuneFeaturesByDeviceAI(dt)
 end
 
 -- ==========================================
--- 3. ربط الميزات الرئيسية بالأزرار المصغرة
+-- 3. اختصار يبقى على الشاشة + ربط متبادل (تشغيل/إطفاء) مع الميزة الرئيسية
 -- ==========================================
 
-local function DestroyLinkedMiniButton(key)
-    local item = LinkedMiniButtons[key]
-    if item and item.Button then
-        pcall(function() item.Button:Destroy() end)
+local function EnsureShortcutExists(key, shortLabel, accentColor)
+    if ScriptUnloaded or not ShortcutsHolder then return nil end
+
+    local item = ShortcutButtons[key]
+    if item and item.Button and item.Button.Parent then
+        return item
     end
-    LinkedMiniButtons[key] = nil
+
+    ShortcutCounter += 1
+    local idx = ShortcutCounter
+    local btn = Instance.new("TextButton")
+    btn.Name = "FeatureShortcut_" .. tostring(key)
+    btn.Size = UDim2.new(0, 52, 0, 52)
+    local rowOffset = math.floor((idx - 1) / 2) * 60
+    local colOffset = ((idx - 1) % 2) * 60
+    btn.Position = UDim2.new(0.76, -colOffset, 0.22, rowOffset)
+    btn.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
+    btn.BorderSizePixel = 0
+    btn.Active = true
+    btn.Draggable = true
+    btn.Text = shortLabel
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 10
+    btn.TextWrapped = true
+    btn.Parent = ShortcutsHolder
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 2.5
+    stroke.Color = accentColor or Color3.fromRGB(145, 55, 255)
+    stroke.Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        local binding = FeatureBindings[key]
+        if binding and binding.Toggle then
+            binding.Toggle()
+        end
+    end)
+
+    item = { Button = btn, Stroke = stroke, ShortLabel = shortLabel, Accent = accentColor }
+    ShortcutButtons[key] = item
+    return item
 end
 
-local function SyncFeatureAndMiniButton(key, shortText, accentColor, isEnabled, onTurnOffOrToggleFromMini)
-    if ScriptUnloaded or not MiniButtonsContainer then return end
-
-    if not isEnabled then
-        DestroyLinkedMiniButton(key)
-        return
-    end
-
-    local item = LinkedMiniButtons[key]
-    if not item or not item.Button or not item.Button.Parent then
-        MiniBtnCounter += 1
-        local idx = MiniBtnCounter
-        local btn = Instance.new("TextButton")
-        btn.Name = "LinkedMiniBtn_" .. tostring(key)
-        btn.Size = UDim2.new(0, 50, 0, 50)
-        local rowOffset = math.floor((idx - 1) / 2) * 58
-        local colOffset = ((idx - 1) % 2) * 58
-        btn.Position = UDim2.new(0.76, -colOffset, 0.25, rowOffset)
-        btn.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
-        btn.BorderSizePixel = 0
-        btn.Active = true
-        btn.Draggable = true
-        btn.Text = shortText .. "\nمفعل"
-        btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-        btn.Font = Enum.Font.GothamBold
-        btn.TextSize = 10
-        btn.TextWrapped = true
-        btn.Parent = MiniButtonsContainer
-        Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
-
-        local stroke = Instance.new("UIStroke")
-        stroke.Thickness = 2.5
-        stroke.Color = accentColor or Color3.fromRGB(50, 220, 130)
-        stroke.Parent = btn
-
-        btn.MouseButton1Click:Connect(function()
-            if onTurnOffOrToggleFromMini then
-                onTurnOffOrToggleFromMini()
-            end
-        end)
-
-        item = { Button = btn, Stroke = stroke }
-        LinkedMiniButtons[key] = item
-    end
-
-    item.Button.Text = shortText .. "\nمفعل"
-    item.Stroke.Color = Color3.fromRGB(50, 220, 130)
+local function SyncShortcutVisual(key, isEnabled)
+    local item = ShortcutButtons[key]
+    if not item or not item.Button or not item.Button.Parent then return end
+    item.Button.Text = item.ShortLabel .. (isEnabled and "\nمفعل" or "\nمطفأ")
+    item.Stroke.Color = isEnabled and Color3.fromRGB(50, 220, 130) or Color3.fromRGB(215, 75, 90)
+    item.Button.BackgroundColor3 = isEnabled and Color3.fromRGB(26, 56, 42) or Color3.fromRGB(24, 24, 34)
 end
 
-local function SetFeatureState(key, newState)
-    local ctrl = FeatureControllers[key]
-    if ctrl and ctrl.SetState then
-        ctrl.SetState(newState)
+local function RefreshFeatureStateUI(key)
+    local binding = FeatureBindings[key]
+    if not binding then return end
+    local active = binding.GetState()
+    if binding.MainBtn then
+        binding.MainBtn.Text = binding.Label .. (active and " : مفعل ✅" or " : مطفأ ❌")
+        binding.MainBtn.BackgroundColor3 = active and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
     end
+    SyncShortcutVisual(key, active)
+end
+
+local function SetFeatureEnabled(key, active)
+    local binding = FeatureBindings[key]
+    if not binding then return end
+    if active then
+        EnsureShortcutExists(key, binding.ShortLabel, binding.Accent)
+    end
+    binding.SetState(active)
+    RefreshFeatureStateUI(key)
 end
 
 -- ==========================================
@@ -684,7 +689,7 @@ local function StartRecordingPathA()
     PathData.Waypoints = {root.CFrame}
     PathData.LastRecordTick = os.clock()
     RefreshPathUI()
-    SetFeatureState("RecordA", true)
+    RefreshFeatureStateUI("RecordA")
 end
 
 local function FinishRecordingPathB()
@@ -700,7 +705,7 @@ local function FinishRecordingPathB()
     end
 
     RefreshPathUI()
-    SetFeatureState("RecordA", false)
+    RefreshFeatureStateUI("RecordA")
 end
 
 local function DeleteRecordedPath()
@@ -710,7 +715,7 @@ local function DeleteRecordedPath()
     PathData.Waypoints = {}
     PathData.LastRecordTick = 0
     RefreshPathUI()
-    SetFeatureState("RecordA", false)
+    RefreshFeatureStateUI("RecordA")
 end
 
 local function SampleRecordedPath()
@@ -828,9 +833,12 @@ local function UnloadEntireScript()
     RestoreExpandedModels()
     RestoreStrippedDetails()
 
-    for k in pairs(LinkedMiniButtons) do
-        DestroyLinkedMiniButton(k)
+    for _, item in pairs(ShortcutButtons) do
+        if item and item.Button then
+            pcall(function() item.Button:Destroy() end)
+        end
     end
+    ShortcutButtons = {}
 
     if LocalPlayer.Character then
         ApplyStealth(LocalPlayer.Character, false)
@@ -1001,17 +1009,14 @@ local function FollowExactWaypoints(pointsList)
     local mySession = SessionCounter
     IsMoving = true
     CancelMove = false
-    SyncFeatureAndMiniButton("ReturnPath", "رجوع", Color3.fromRGB(45, 180, 115), true, function()
-        CancelMove = true
-        ReleaseMove()
-        SetFeatureState("ReturnPath", false)
-    end)
+    EnsureShortcutExists("ReturnPath", "رجوع", Color3.fromRGB(45, 180, 115))
+    RefreshFeatureStateUI("ReturnPath")
 
     task.delay(Config.MaxMoveSec, function()
         if IsMoving and SessionCounter == mySession then
             CancelMove = true
             ReleaseMove()
-            SetFeatureState("ReturnPath", false)
+            RefreshFeatureStateUI("ReturnPath")
         end
     end)
 
@@ -1088,7 +1093,7 @@ local function FollowExactWaypoints(pointsList)
 
     if SessionCounter == mySession then
         ReleaseMove()
-        SetFeatureState("ReturnPath", false)
+        RefreshFeatureStateUI("ReturnPath")
     end
 end
 
@@ -1107,24 +1112,24 @@ local function ForwardAlongSamePath()
 end
 
 -- ==========================================
--- 9. الأيقونة العائمة الصغيرة + حاوية الأزرار المصغرة + واجهة التحكم
+-- 9. الأيقونة العائمة الصغيرة + حاوية الاختصارات + واجهة التحكم
 -- ==========================================
 
-if CoreGui:FindFirstChild("CriminalSim_LagTabUI") then
-    CoreGui.CriminalSim_LagTabUI:Destroy()
+if CoreGui:FindFirstChild("CriminalSim_FixedMainUI") then
+    CoreGui.CriminalSim_FixedMainUI:Destroy()
 end
 
 ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "CriminalSim_LagTabUI"
+ScreenGui.Name = "CriminalSim_FixedMainUI"
 ScreenGui.Parent = CoreGui
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
-MiniButtonsContainer = Instance.new("Frame")
-MiniButtonsContainer.Name = "LinkedMiniButtonsHolder"
-MiniButtonsContainer.Size = UDim2.new(1, 0, 1, 0)
-MiniButtonsContainer.BackgroundTransparency = 1
-MiniButtonsContainer.Parent = ScreenGui
+ShortcutsHolder = Instance.new("Frame")
+ShortcutsHolder.Name = "FeatureShortcutsHolder"
+ShortcutsHolder.Size = UDim2.new(1, 0, 1, 0)
+ShortcutsHolder.BackgroundTransparency = 1
+ShortcutsHolder.Parent = ScreenGui
 
 local IconButton = Instance.new("ImageButton")
 IconButton.Name = "FloatingIconBtn"
@@ -1179,7 +1184,7 @@ local TitleLabel = Instance.new("TextLabel")
 TitleLabel.Size = UDim2.new(1, -50, 1, 0)
 TitleLabel.Position = UDim2.new(0, 12, 0, 0)
 TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "📉 محاكاة الجريمة | قائمة لاگ وميزات"
+TitleLabel.Text = "🎛️ محاكاة الجريمة | ميزات واختصارات"
 TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 14
@@ -1301,37 +1306,25 @@ local function AddToggleBtn(parent, labelText, initialState, onToggle)
     return btn
 end
 
-local function RegisterLinkedFeature(parent, key, shortBadge, labelText, accentColor, getStateFn, applyStateFn)
-    local btn
-    local function paint(active)
-        if btn then
-            btn.Text = labelText .. (active and " : مفعل ✅" or " : مطفأ ❌")
-            btn.BackgroundColor3 = active and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
-        end
-        SyncFeatureAndMiniButton(key, shortBadge, accentColor, active, function()
-            local nextVal = not getStateFn()
-            applyStateFn(nextVal)
-            paint(nextVal)
-        end)
-    end
-
-    btn = AddActionBtn(parent, labelText, Color3.fromRGB(45, 45, 60), function()
-        local nextVal = not getStateFn()
-        applyStateFn(nextVal)
-        paint(nextVal)
+local function CreateBoundFeatureBtn(parent, key, shortLabel, labelText, accentColor, getStateFn, setStateFn)
+    local btn = AddActionBtn(parent, labelText, Color3.fromRGB(45, 45, 60), function()
+        local nextState = not getStateFn()
+        SetFeatureEnabled(key, nextState)
     end)
 
-    FeatureControllers[key] = {
-        SetState = function(val)
-            applyStateFn(val)
-            paint(val)
-        end,
-        Refresh = function()
-            paint(getStateFn())
+    FeatureBindings[key] = {
+        MainBtn = btn,
+        ShortLabel = shortLabel,
+        Label = labelText,
+        Accent = accentColor,
+        GetState = getStateFn,
+        SetState = setStateFn,
+        Toggle = function()
+            SetFeatureEnabled(key, not getStateFn())
         end
     }
 
-    paint(getStateFn())
+    RefreshFeatureStateUI(key)
     return btn
 end
 
@@ -1341,7 +1334,7 @@ local pPlayer = CreatePage("Player")
 local pExtras = CreatePage("Extras")
 local pCombat = CreatePage("Combat")
 local pQuick = CreatePage("Quick")
-local pLag = CreatePage("Lag") -- قائمة جديدة مخصصة للاگ وإزالة التفاصيل مع إبقاء السطح واضحاً
+local pLag = CreatePage("Lag")
 
 CreateTabButton("Protect", "🛡️ الحماية")
 CreateTabButton("Teleport", "🛤️ المسار")
@@ -1351,10 +1344,76 @@ CreateTabButton("Combat", "⚔️ مجسم وضرب")
 CreateTabButton("Quick", "🎛️ ميزات سريعة")
 CreateTabButton("Lag", "📉 قائمة لاگ")
 
-Pages["Lag"].Visible = true
-TabButtons["Lag"].BackgroundColor3 = Color3.fromRGB(145, 55, 255)
+Pages["Quick"].Visible = true
+TabButtons["Quick"].BackgroundColor3 = Color3.fromRGB(145, 55, 255)
 
--- قائمة لاگ الجديدة: إزالة التفاصيل والواقعية مع إبقاء السطح واضحاً ومشافاً + AI اللاگ
+-- 1. قائمة ميزات سريعة (بدون الحماية) + اختصار يضل على الشاشة + تفعيل/إطفاء متبادل مع الميزة الرئيسية
+CreateBoundFeatureBtn(pQuick, "ModelExpand", "مجسم", "🧊 مكبر مجسم الـ NPC", Color3.fromRGB(70, 200, 255), function()
+    return Config.ModelExpandEnabled
+end, function(v)
+    Config.ModelExpandEnabled = v
+    ApplyNpcModelScale()
+end)
+
+CreateBoundFeatureBtn(pQuick, "AutoHit", "ضرب", "⚔️ ضرب تلقائي إذا شاف NPC", Color3.fromRGB(235, 130, 55), function()
+    return Config.AutoHitEnabled
+end, function(v)
+    Config.AutoHitEnabled = v
+end)
+
+CreateBoundFeatureBtn(pQuick, "HitSpam", "اسبام", "⚡ اسبام ضرب (Hit Spam)", Color3.fromRGB(240, 75, 95), function()
+    return Config.HitSpamEnabled
+end, function(v)
+    Config.HitSpamEnabled = v
+end)
+
+CreateBoundFeatureBtn(pQuick, "Stealth", "اختفاء", "👻 الاختفاء المحلي", Color3.fromRGB(165, 105, 255), function()
+    return Config.StealthEnabled
+end, function(v)
+    Config.StealthEnabled = v
+    if LocalPlayer.Character then ApplyStealth(LocalPlayer.Character, v) end
+end)
+
+CreateBoundFeatureBtn(pQuick, "SafeSpeed", "سرعة", "🏃 سرعة آمنة (19)", Color3.fromRGB(55, 195, 130), function()
+    return Config.SafeSpeedEnabled
+end, function(v)
+    Config.SafeSpeedEnabled = v
+    local _, hum = GetRig()
+    if hum and not v then hum.WalkSpeed = 16 end
+end)
+
+CreateBoundFeatureBtn(pQuick, "SafeJump", "قفز", "🦘 قفز آمن (54)", Color3.fromRGB(245, 185, 50), function()
+    return Config.SafeJumpEnabled
+end, function(v)
+    Config.SafeJumpEnabled = v
+    local _, hum = GetRig()
+    if hum and not v then
+        if hum.UseJumpPower then hum.JumpPower = 50 else hum.JumpHeight = 7.2 end
+    end
+end)
+
+CreateBoundFeatureBtn(pQuick, "RecordA", "مسارA", "📍 تسجيل مسار من (A)", Color3.fromRGB(65, 145, 235), function()
+    return PathData.Recording
+end, function(v)
+    if v then
+        StartRecordingPathA()
+    else
+        FinishRecordingPathB()
+    end
+end)
+
+CreateBoundFeatureBtn(pQuick, "ReturnPath", "رجوع", "↩️ رجوع بنفس المسار (B→A)", Color3.fromRGB(45, 180, 115), function()
+    return IsMoving
+end, function(v)
+    if v then
+        task.spawn(ReturnAlongSamePath)
+    else
+        CancelMove = true
+        ReleaseMove()
+    end
+end)
+
+-- 2. قائمة اللاگ (إزالة التفاصيل مع إبقاء السطح واضحاً + AI اللاگ حسب الجهاز)
 local lagAiStatusBtn
 local rangeLagBtn
 
@@ -1394,82 +1453,7 @@ end)
 
 RefreshLagTabUI()
 
--- قائمة ميزات سريعة (محفوظة كما هي)
-RegisterLinkedFeature(pQuick, "ModelExpand", "مجسم", "🧊 مكبر مجسم الـ NPC", Color3.fromRGB(70, 200, 255), function()
-    return Config.ModelExpandEnabled
-end, function(v)
-    Config.ModelExpandEnabled = v
-    ApplyNpcModelScale()
-end)
-
-RegisterLinkedFeature(pQuick, "AutoHit", "ضرب", "⚔️ ضرب تلقائي إذا شاف NPC", Color3.fromRGB(235, 130, 55), function()
-    return Config.AutoHitEnabled
-end, function(v)
-    Config.AutoHitEnabled = v
-end)
-
-RegisterLinkedFeature(pQuick, "HitSpam", "اسبام", "⚡ اسبام ضرب (Hit Spam)", Color3.fromRGB(240, 75, 95), function()
-    return Config.HitSpamEnabled
-end, function(v)
-    Config.HitSpamEnabled = v
-end)
-
-RegisterLinkedFeature(pQuick, "Stealth", "اختفاء", "👻 الاختفاء المحلي", Color3.fromRGB(165, 105, 255), function()
-    return Config.StealthEnabled
-end, function(v)
-    Config.StealthEnabled = v
-    if LocalPlayer.Character then ApplyStealth(LocalPlayer.Character, v) end
-end)
-
-RegisterLinkedFeature(pQuick, "SafeSpeed", "سرعة", "🏃 سرعة آمنة (19)", Color3.fromRGB(55, 195, 130), function()
-    return Config.SafeSpeedEnabled
-end, function(v)
-    Config.SafeSpeedEnabled = v
-    local _, hum = GetRig()
-    if hum and not v then hum.WalkSpeed = 16 end
-end)
-
-RegisterLinkedFeature(pQuick, "SafeJump", "قفز", "🦘 قفز آمن (54)", Color3.fromRGB(245, 185, 50), function()
-    return Config.SafeJumpEnabled
-end, function(v)
-    Config.SafeJumpEnabled = v
-    local _, hum = GetRig()
-    if hum and not v then
-        if hum.UseJumpPower then hum.JumpPower = 50 else hum.JumpHeight = 7.2 end
-    end
-end)
-
-RegisterLinkedFeature(pQuick, "RecordA", "مسارA", "📍 تسجيل مسار من (A)", Color3.fromRGB(65, 145, 235), function()
-    return PathData.Recording
-end, function(v)
-    if v then
-        local _, _, root = GetRig()
-        if root then
-            PathData.Recording = true
-            PathData.PointA = root.CFrame
-            PathData.PointB = nil
-            PathData.Waypoints = {root.CFrame}
-            PathData.LastRecordTick = os.clock()
-            RefreshPathUI()
-        end
-    else
-        PathData.Recording = false
-        RefreshPathUI()
-    end
-end)
-
-RegisterLinkedFeature(pQuick, "ReturnPath", "رجوع", "↩️ رجوع بنفس المسار (B→A)", Color3.fromRGB(45, 180, 115), function()
-    return IsMoving
-end, function(v)
-    if v then
-        task.spawn(ReturnAlongSamePath)
-    else
-        CancelMove = true
-        ReleaseMove()
-    end
-end)
-
--- قائمة مجسم وضرب (محفوظة كما هي)
+-- 3. قائمة مجسم وضرب
 local modelSizeLabelBtn
 local spamModeBtn
 local modelAiBtn
@@ -1492,19 +1476,15 @@ end
 ModelUiUpdater = RefreshModelButtons
 
 AddToggleBtn(pCombat, "🧊 مكبر مجسم الـ NPC", Config.ModelExpandEnabled, function(v)
-    Config.ModelExpandEnabled = v
-    ApplyNpcModelScale()
-    if FeatureControllers["ModelExpand"] then FeatureControllers["ModelExpand"].Refresh() end
+    SetFeatureEnabled("ModelExpand", v)
 end)
 
 AddToggleBtn(pCombat, "⚔️ ضرب تلقائي إذا شاف NPC بالمجسم", Config.AutoHitEnabled, function(v)
-    Config.AutoHitEnabled = v
-    if FeatureControllers["AutoHit"] then FeatureControllers["AutoHit"].Refresh() end
+    SetFeatureEnabled("AutoHit", v)
 end)
 
 AddToggleBtn(pCombat, "⚡ اسبام ضرب (Hit Spam)", Config.HitSpamEnabled, function(v)
-    Config.HitSpamEnabled = v
-    if FeatureControllers["HitSpam"] then FeatureControllers["HitSpam"].Refresh() end
+    SetFeatureEnabled("HitSpam", v)
 end)
 
 spamModeBtn = AddActionBtn(pCombat, "", Color3.fromRGB(145, 65, 45), function()
@@ -1525,3 +1505,165 @@ biggerModelBtn.Size = UDim2.new(0.49, 0, 1, 0)
 biggerModelBtn.Position = UDim2.new(0, 0, 0, 0)
 biggerModelBtn.BackgroundColor3 = Color3.fromRGB(45, 135, 95)
 biggerModelBtn.Text = "➕ أكبر (+1)"
+biggerModelBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+biggerModelBtn.Font = Enum.Font.GothamBold
+biggerModelBtn.TextSize = 13
+biggerModelBtn.Parent = modelStepRow
+Instance.new("UICorner", biggerModelBtn).CornerRadius = UDim.new(0, 8)
+biggerModelBtn.MouseButton1Click:Connect(function()
+    StepModelSize(1)
+end)
+
+local smallerModelBtn = Instance.new("TextButton")
+smallerModelBtn.Size = UDim2.new(0.49, 0, 1, 0)
+smallerModelBtn.Position = UDim2.new(0.51, 0, 0, 0)
+smallerModelBtn.BackgroundColor3 = Color3.fromRGB(180, 75, 65)
+smallerModelBtn.Text = "➖ أصغر (-1)"
+smallerModelBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+smallerModelBtn.Font = Enum.Font.GothamBold
+smallerModelBtn.TextSize = 13
+smallerModelBtn.Parent = modelStepRow
+Instance.new("UICorner", smallerModelBtn).CornerRadius = UDim.new(0, 8)
+smallerModelBtn.MouseButton1Click:Connect(function()
+    StepModelSize(-1)
+end)
+
+modelAiBtn = AddActionBtn(pCombat, "", Color3.fromRGB(40, 58, 78), function() RefreshModelButtons() end)
+hitAiBtn = AddActionBtn(pCombat, "", Color3.fromRGB(40, 58, 78), function() RefreshModelButtons() end)
+spamAiBtn = AddActionBtn(pCombat, "", Color3.fromRGB(40, 58, 78), function() RefreshModelButtons() end)
+
+AddToggleBtn(pCombat, "🛡️ حماية مجسمي (عدم التكبير)", Config.ProtectMyModel, function(v)
+    Config.ProtectMyModel = v
+    if v and LocalPlayer.Character then
+        GuardMyCharacterModel(LocalPlayer.Character)
+    end
+end)
+
+RefreshModelButtons()
+
+-- 4. قائمة منطقة وحذف
+AddActionBtn(pExtras, "🔄 تحديث المجسم ضمن المنطقة الآن", Color3.fromRGB(45, 130, 115), function()
+    ApplyNpcModelScale()
+end)
+
+AddActionBtn(pExtras, "🗑️ حذف السكربت بالكامل من اللعبة", Color3.fromRGB(195, 42, 58), function()
+    UnloadEntireScript()
+end)
+
+-- 5. قائمة الحركة
+AddToggleBtn(pPlayer, "سرعة آمنة (19)", Config.SafeSpeedEnabled, function(v)
+    SetFeatureEnabled("SafeSpeed", v)
+end)
+
+AddToggleBtn(pPlayer, "قفز آمن (54)", Config.SafeJumpEnabled, function(v)
+    SetFeatureEnabled("SafeJump", v)
+end)
+
+-- 6. قائمة المسار
+local speedPresetBtn
+local aiStatusBtn
+local pathInfoBtn
+
+local function UpdatePathInfo()
+    if not pathInfoBtn then return end
+    local stateLabel = PathData.Recording and "يسجل الآن..." or (#PathData.Waypoints > 0 and "محفوظ" or "فارغ")
+    local hasA = PathData.PointA and "A✅" or "A❌"
+    local hasB = PathData.PointB and "B✅" or "B❌"
+    pathInfoBtn.Text = string.format("📌 المسار: %s | %s %s | نقاط: %d", stateLabel, hasA, hasB, #PathData.Waypoints)
+end
+
+PathStatusUpdater = UpdatePathInfo
+
+local function UpdateSpeedButtons()
+    local preset = SpeedPresets[Config.SpeedPresetIndex] or SpeedPresets[2]
+    if speedPresetBtn then
+        speedPresetBtn.Text = "⚙️ سرعة تتبع المسار: " .. preset.Name
+    end
+    if aiStatusBtn then
+        aiStatusBtn.Text = "📊 حالة الذكاء: " .. AIState.StatusText
+        aiStatusBtn.BackgroundColor3 = AIState.ForcedSlowMode and Color3.fromRGB(185, 115, 25) or Color3.fromRGB(45, 45, 65)
+    end
+end
+
+StatusUpdater = UpdateSpeedButtons
+
+speedPresetBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(95, 55, 175), function()
+    Config.SpeedPresetIndex += 1
+    if Config.SpeedPresetIndex > #SpeedPresets then
+        Config.SpeedPresetIndex = 1
+    end
+    AIState.ForcedSlowMode = false
+    RefreshSpeedProfile()
+end)
+
+aiStatusBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(45, 45, 65), function()
+    AIState.AlertLevel = 0
+    AIState.ForcedSlowMode = false
+    RefreshSpeedProfile()
+end)
+
+pathInfoBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(42, 46, 62), function()
+    UpdatePathInfo()
+end)
+
+RefreshSpeedProfile()
+UpdatePathInfo()
+
+AddActionBtn(pTeleport, "📍 حفظ وبدء تسجيل المسار من (A)", Color3.fromRGB(45, 105, 185), function()
+    SetFeatureEnabled("RecordA", true)
+end)
+
+AddActionBtn(pTeleport, "🏁 حفظ نهاية المسار عند (B)", Color3.fromRGB(45, 135, 185), function()
+    SetFeatureEnabled("RecordA", false)
+end)
+
+AddActionBtn(pTeleport, "↩️ رجوع بنفس المسار (B → A)", Color3.fromRGB(35, 145, 90), function()
+    SetFeatureEnabled("ReturnPath", true)
+end)
+
+AddActionBtn(pTeleport, "➡️ تتبع بنفس المسار (A → B)", Color3.fromRGB(35, 125, 130), function()
+    task.spawn(ForwardAlongSamePath)
+end)
+
+AddActionBtn(pTeleport, "🗑️ حذف المسار المحفوظ", Color3.fromRGB(185, 50, 62), function()
+    DeleteRecordedPath()
+end)
+
+-- 7. قائمة الحماية
+AddToggleBtn(pProtect, "ميزة الاختفاء المحلي (Stealth)", Config.StealthEnabled, function(v)
+    SetFeatureEnabled("Stealth", v)
+end)
+
+AddActionBtn(pProtect, "📡 كشف الناس القريبين (اضغط للفحص)", Color3.fromRGB(45, 120, 175), function(btn)
+    local list, closest = ScanNearbyPlayers(Config.NearbyRadius)
+    if #list == 0 then
+        btn.Text = "📡 لا يوجد أحد قريب ضمن " .. Config.NearbyRadius .. "m"
+    else
+        btn.Text = string.format("📡 قريبون (%d): %s (%dm)", #list, closest.Player.Name, closest.Distance)
+    end
+end)
+
+AddToggleBtn(pProtect, "تباطؤ ذكي عند رصد السيرفر (AI)", Config.AISmartSlowdown, function(v)
+    Config.AISmartSlowdown = v
+    if not v then
+        AIState.ForcedSlowMode = false
+        AIState.AlertLevel = 0
+    end
+    RefreshSpeedProfile()
+end)
+
+AddToggleBtn(pProtect, "حماية الفويد والأسطح", Config.AntiVoid, function(v) Config.AntiVoid = v end)
+AddToggleBtn(pProtect, "حماية السقوط والتجميد", Config.AntiRagdoll, function(v) Config.AntiRagdoll = v end)
+AddToggleBtn(pProtect, "حماية ضد القذف (Anti-Fling)", Config.AntiFling, function(v) Config.AntiFling = v end)
+AddToggleBtn(pProtect, "منع الطرد للخمول (Anti-AFK)", Config.AntiAFK, function(v) Config.AntiAFK = v end)
+
+AddActionBtn(pProtect, "🆘 إنقاذ فوري لأقرب سطح آمن", Color3.fromRGB(190, 65, 55), function()
+    task.spawn(RescueToSafeSpot)
+end)
+
+AddActionBtn(pProtect, "🛑 إيقاف الحركة الفوري", Color3.fromRGB(130, 60, 165), function()
+    CancelMove = true
+    SessionCounter += 1
+    ReleaseMove()
+    RefreshFeatureStateUI("ReturnPath")
+end)
