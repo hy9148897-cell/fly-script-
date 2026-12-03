@@ -1,145 +1,280 @@
--- [[ CRIMINAL SIMULATOR - CLEAN LIGHTWEIGHT VERSION ]] --
+-- [[ CRIMINAL SIMULATOR - AI SMART TELEPORT, VOID PASS, GHOST WALLS & AUTO-CLEAR GLASS ]] --
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local CoreGui = game:GetService("CoreGui")
 local VirtualUser = game:GetService("VirtualUser")
+local UserInputService = game:GetService("UserInputService")
 
 local lp = Players.LocalPlayer
-local cfg = {
-    AFK = true, Ragdoll = true, Fling = true, Void = true,
-    StripDetail = false, WallBreach = true,
-    Stealth = false, Expand = false, AutoHit = false, Spam = false,
-    SpamIdx = 2, ProtectMe = true, Size = 7, Range = 35,
-    SpeedOn = false, SpeedVal = 19, JumpOn = false, JumpVal = 54,
-    VoidY = -55
-}
-local spamModes = {
-    { n = "خفيف", d = 0.28, b = 1 },
-    { n = "متوسط", d = 0.14, b = 2 },
-    { n = "قوي", d = 0.06, b = 3 }
-}
-local ranges = { 35, 65, 100 }
-local rangeIdx = 1
 
-local savedSpot, pointA, safeCF = nil, nil, nil
-local waypoints = {}
-local recording, moving, stopMove, unloaded = false, false, false, false
+local cfg = {
+    AFK = true,
+    Ragdoll = true,
+    Fling = true,
+    Void = true,
+    PassThroughVoid = true,
+    VoidY = -55,
+    AIGuard = true,
+    GhostHideWalls = true,
+    GhostGlass = true,        -- زجاج وهمي جوة رجليك للوقوف والعبور
+    Stealth = false,
+    SpeedOn = false,
+    SpeedVal = 19,
+    JumpOn = false,
+    JumpVal = 54
+}
+
+local ai = {
+    alert = 0,
+    stepDist = 7.5,
+    stepDelay = 0.052,
+    status = "AI: مستقر وهادئ"
+}
+
+local savedSpot, safeCF = nil, nil
+local moving, stopMove, unloaded = false, false, false
 local sess = 0
 
-local origPartDetail, origDetailObj, origExp, boxes, mySizes = {}, {}, {}, {}, {}
-local tempWalls, shortcuts, bindings = {}, {}, {}
-local lastHit, lastSpam, lastScan, lastTick = 0, 0, 0, 0
-local conns, uiUpdaters = {}, {}
+local hiddenWalls = {}
+local glassPart, glassBox = nil, nil
+local lastRootY = nil
+local shortcuts, bindings, conns = {}, {}, {}
+local aiBtnRef = nil
 
-local function on(c) table.insert(conns, c); return c end
+local function on(c)
+    table.insert(conns, c)
+    return c
+end
+
 local function rig()
     local ch = lp.Character
     if not ch or not ch.Parent then return end
-    local h, r = ch:FindFirstChildOfClass("Humanoid"), ch:FindFirstChild("HumanoidRootPart")
-    if h and r and h.Health > 0 then return ch, h, r end
+    local h = ch:FindFirstChildOfClass("Humanoid")
+    local r = ch:FindFirstChild("HumanoidRootPart")
+    if h and r and h.Health > 0 then
+        return ch, h, r
+    end
 end
+
 local function zero(r)
     if r and r.Parent then
-        pcall(function() r.AssemblyLinearVelocity = Vector3.zero; r.AssemblyAngularVelocity = Vector3.zero end)
-    end
-end
-local function updUI() for _, f in ipairs(uiUpdaters) do pcall(f) end end
-
--- إزالة التفاصيل مع إبقاء السطح واضحاً
-local function stripInst(x)
-    if not x or not x.Parent or unloaded then return end
-    if lp.Character and x:IsDescendantOf(lp.Character) then return end
-    if x:IsDescendantOf(CoreGui) then return end
-    if x:IsA("BasePart") then
-        if not origPartDetail[x] then
-            origPartDetail[x] = { x.Material, x.Reflectance, x.Transparency, x.CastShadow }
-        end
         pcall(function()
-            if x.Material ~= Enum.Material.SmoothPlastic then x.Material = Enum.Material.SmoothPlastic end
-            x.Reflectance = 0
-            if x.Transparency > 0.65 then x.Transparency = 0.35 end
-            if math.max(x.Size.X, x.Size.Y, x.Size.Z) < 6 then x.CastShadow = false end
-        end)
-    elseif x:IsA("Decal") or x:IsA("Texture") or x:IsA("SurfaceAppearance") then
-        if not origDetailObj[x] then
-            origDetailObj[x] = { x.Parent, (x:IsA("Decal") or x:IsA("Texture")) and x.Transparency or nil }
-        end
-        pcall(function()
-            if x:IsA("Decal") or x:IsA("Texture") then x.Transparency = 1 else x.Parent = nil end
+            r.AssemblyLinearVelocity = Vector3.zero
+            r.AssemblyAngularVelocity = Vector3.zero
         end)
     end
 end
 
-local function restoreDetails()
-    for o, d in pairs(origDetailObj) do
-        if o and d and d[1] and d[1].Parent then
-            pcall(function()
-                if o.Parent ~= d[1] then o.Parent = d[1] end
-                if d[2] ~= nil and (o:IsA("Decal") or o:IsA("Texture")) then o.Transparency = d[2] end
-            end)
-        end
-        origDetailObj[o] = nil
+local function refreshAI()
+    if not cfg.AIGuard then
+        ai.stepDist = 8.0
+        ai.stepDelay = 0.048
+        ai.status = "AI: متوقف (يدوي)"
+    elseif ai.alert >= 50 then
+        ai.stepDist = 4.8
+        ai.stepDelay = 0.085
+        ai.status = "AI: حذر عالي (تباطؤ آمن)"
+    elseif ai.alert >= 20 then
+        ai.stepDist = 6.2
+        ai.stepDelay = 0.065
+        ai.status = "AI: توازن ذكي"
+    else
+        ai.stepDist = 7.5
+        ai.stepDelay = 0.052
+        ai.status = "AI: مستقر وهادئ"
     end
-    for p, d in pairs(origPartDetail) do
-        if p and p.Parent and d then
-            pcall(function()
-                p.Material, p.Reflectance, p.Transparency, p.CastShadow = d[1], d[2], d[3], d[4]
-            end)
-        end
-        origPartDetail[p] = nil
+
+    if aiBtnRef and aiBtnRef.Parent then
+        aiBtnRef.Text = "🧠 " .. ai.status
     end
 end
 
-local function runStripLight()
-    if not cfg.StripDetail or unloaded then return end
-    task.spawn(function()
-        local desc = workspace:GetDescendants()
-        for i = 1, #desc do
-            if unloaded or not cfg.StripDetail then break end
-            stripInst(desc[i])
-            if i % 250 == 0 then task.wait() end
+local function bumpAlert(hitIssue)
+    if not cfg.AIGuard then
+        refreshAI()
+        return
+    end
+    if hitIssue then
+        ai.alert = math.clamp(ai.alert + 35, 0, 100)
+    else
+        ai.alert = math.clamp(ai.alert - 10, 0, 100)
+    end
+    refreshAI()
+end
+
+-- ==========================================
+-- زجاج وهمي جوة رجليك للوقوف + يروح من تريد تصعد
+-- ==========================================
+local function removeGhostGlass()
+    if glassBox then
+        pcall(function() glassBox:Destroy() end)
+        glassBox = nil
+    end
+    if glassPart then
+        pcall(function() glassPart:Destroy() end)
+        glassPart = nil
+    end
+end
+
+local function isTryingToClimbOrJump(h, r)
+    if not h or not r then return false end
+    local st = h:GetState()
+    if st == Enum.HumanoidStateType.Jumping or st == Enum.HumanoidStateType.Climbing or st == Enum.HumanoidStateType.Freefall then
+        if r.AssemblyLinearVelocity.Y > 2 then
+            return true
+        end
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+        return true
+    end
+    if lastRootY and (r.Position.Y - lastRootY) > 0.35 then
+        return true
+    end
+    return false
+end
+
+local function updateGhostGlass(ch, h, r)
+    if not cfg.GhostGlass or unloaded or not ch or not h or not r then
+        removeGhostGlass()
+        return
+    end
+
+    -- من تريد تصعد أو تقفز، الزجاج يروح فوراً حتى لا يمنع الصعود
+    if isTryingToClimbOrJump(h, r) then
+        removeGhostGlass()
+        lastRootY = r.Position.Y
+        return
+    end
+
+    -- يظهر الزجاج الوهمي من تكون فوق الفويد أو تنزل
+    local nearOrBelowVoid = r.Position.Y <= (cfg.VoidY + 22)
+    local falling = r.AssemblyLinearVelocity.Y < -6
+
+    if not nearOrBelowVoid and not falling then
+        removeGhostGlass()
+        lastRootY = r.Position.Y
+        return
+    end
+
+    if not glassPart or not glassPart.Parent then
+        glassPart = Instance.new("Part")
+        glassPart.Name = "GhostGlassFloor"
+        glassPart.Size = Vector3.new(10, 0.6, 10)
+        glassPart.Anchored = true
+        glassPart.CanCollide = true
+        glassPart.Transparency = 0.85
+        glassPart.Material = Enum.Material.Glass
+        glassPart.Color = Color3.fromRGB(130, 220, 255)
+        glassPart.Parent = workspace
+
+        glassBox = Instance.new("BoxHandleAdornment")
+        glassBox.Name = "GhostGlassOutline"
+        glassBox.Adornee = glassPart
+        glassBox.Size = glassPart.Size
+        glassBox.Color3 = Color3.fromRGB(120, 215, 255)
+        glassBox.Transparency = 0.55
+        glassBox.ZIndex = 5
+        glassBox.Parent = CoreGui
+    end
+
+    local footY = r.Position.Y - 3.3
+    pcall(function()
+        glassPart.CFrame = CFrame.new(r.Position.X, footY, r.Position.Z)
+        if glassBox then
+            glassBox.Adornee = glassPart
+            glassBox.Size = glassPart.Size
         end
     end)
+
+    lastRootY = r.Position.Y
 end
 
--- اختراق جدران مؤقت وخفيف
-local function restoreWalls()
-    for p, c in pairs(tempWalls) do
-        if p and p.Parent then pcall(function() p.CanCollide = c end) end
-        tempWalls[p] = nil
+-- ==========================================
+-- إخفاء وهمي للجدران والعوائق أمامك وإرجاعها بعد العبور
+-- ==========================================
+local function restoreWallPart(part)
+    local rec = hiddenWalls[part]
+    if not rec then return end
+    hiddenWalls[part] = nil
+    if part and part.Parent then
+        pcall(function()
+            part.CanCollide = rec.collide
+            part.LocalTransparencyModifier = rec.ltm
+        end)
     end
 end
 
-local function breachWalls(pos, ch)
-    if not cfg.WallBreach then return end
+local function restoreAllHiddenWalls()
+    for part in pairs(hiddenWalls) do
+        restoreWallPart(part)
+    end
+end
+
+local function isSafeFloorPart(part)
+    if not part or not part:IsA("BasePart") then return true end
+    if part == glassPart then return true end
+    if part.Name == "Baseplate" or part.Name == "Terrain" then return true end
+    if part.Size.X > 95 and part.Size.Z > 95 and part.Size.Y < 10 then
+        return true
+    end
+    return false
+end
+
+local function ghostHideObstaclesAround(centerPos, ch)
+    if not cfg.GhostHideWalls then return end
+
+    local activeNow = {}
     local op = OverlapParams.new()
     op.FilterType = Enum.RaycastFilterType.Exclude
-    op.FilterDescendantsInstances = ch and { ch } or {}
-    local ok, list = pcall(function() return workspace:GetPartBoundsInRadius(pos, 6.5, op) end)
-    if not ok or not list then return end
-    for _, p in ipairs(list) do
-        if p:IsA("BasePart") and p.CanCollide and p.Name ~= "Baseplate" then
-            local bigFloor = p.Size.X > 90 and p.Size.Z > 90 and p.Size.Y < 8
-            if not bigFloor then
-                if tempWalls[p] == nil then tempWalls[p] = p.CanCollide end
-                pcall(function() p.CanCollide = false end)
+    local excl = {}
+    if ch then table.insert(excl, ch) end
+    if glassPart then table.insert(excl, glassPart) end
+    op.FilterDescendantsInstances = excl
+
+    local ok, parts = pcall(function()
+        return workspace:GetPartBoundsInRadius(centerPos, 6.5, op)
+    end)
+
+    if ok and parts then
+        for _, part in ipairs(parts) do
+            if part:IsA("BasePart") and part.CanCollide and not isSafeFloorPart(part) then
+                activeNow[part] = true
+                if not hiddenWalls[part] then
+                    hiddenWalls[part] = {
+                        collide = part.CanCollide,
+                        ltm = part.LocalTransparencyModifier
+                    }
+                end
+                pcall(function()
+                    part.CanCollide = false
+                    part.LocalTransparencyModifier = 1
+                end)
             end
         end
     end
+
+    for part in pairs(hiddenWalls) do
+        if not activeNow[part] then
+            restoreWallPart(part)
+        end
+    end
 end
 
--- اختصارات تبقى على الشاشة وتزامن متبادل
+-- ==========================================
+-- الاختصارات العائمة والتزامن
+-- ==========================================
 local gui, holdCut
-local function syncKey(k, onAct)
+
+local function syncKey(k, active)
     local sc = shortcuts[k]
     if sc then
-        sc.Text = sc.Name:gsub("SC_", "") .. (onAct and "\nمفعل" or "\nمطفأ")
-        sc.BackgroundColor3 = onAct and Color3.fromRGB(28, 62, 45) or Color3.fromRGB(24, 24, 34)
+        sc.Text = sc.Name:gsub("SC_", "") .. (active and "\nمفعل" or "\nمطفأ")
+        sc.BackgroundColor3 = active and Color3.fromRGB(28, 62, 45) or Color3.fromRGB(24, 24, 34)
     end
     local b = bindings[k]
     if b and b.btn then
-        b.btn.Text = b.lbl .. (onAct and " : مفعل ✅" or " : مطفأ ❌")
-        b.btn.BackgroundColor3 = onAct and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
+        b.btn.Text = b.lbl .. (active and " : مفعل ✅" or " : مطفأ ❌")
+        b.btn.BackgroundColor3 = active and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
     end
 end
 
@@ -148,13 +283,14 @@ local function ensureSC(k, short)
     if shortcuts[k] and shortcuts[k].Parent then return shortcuts[k] end
     local idx = 0
     for _ in pairs(shortcuts) do idx += 1 end
+
     local btn = Instance.new("TextButton")
     btn.Name = "SC_" .. short
-    btn.Size = UDim2.new(0, 50, 0, 50)
-    btn.Position = UDim2.new(0.76, -((idx % 2) * 58), 0.22, math.floor(idx / 2) * 58)
+    btn.Size = UDim2.new(0, 52, 0, 52)
+    btn.Position = UDim2.new(0.76, -((idx % 2) * 60), 0.22, math.floor(idx / 2) * 60)
     btn.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
     btn.Text = short
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.TextColor3 = Color3.new(1, 1, 1)
     btn.Font = Enum.Font.GothamBold
     btn.TextSize = 10
     btn.TextWrapped = true
@@ -162,10 +298,12 @@ local function ensureSC(k, short)
     btn.Draggable = true
     btn.Parent = holdCut
     Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
     btn.MouseButton1Click:Connect(function()
         local b = bindings[k]
         if b then b.set(not b.get()) end
     end)
+
     shortcuts[k] = btn
     return btn
 end
@@ -178,428 +316,414 @@ local function setFeat(k, v)
     syncKey(k, b.get())
 end
 
--- مجسم وضرب
-local function isPlr(m)
-    if lp.Character and (m == lp.Character or m:IsDescendantOf(lp.Character)) then return true end
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p.Character and (m == p.Character or m:IsDescendantOf(p.Character)) then return true end
+-- ==========================================
+-- التنقل المتطور بضغطة زر مع العبور من الفويد
+-- ==========================================
+local function stopCurrentMove()
+    stopMove = true
+    sess += 1
+    moving = false
+    restoreAllHiddenWalls()
+    removeGhostGlass()
+    local _, h, r = rig()
+    zero(r)
+    if h then
+        pcall(function() h:ChangeState(Enum.HumanoidStateType.Running) end)
     end
-    return false
+    syncKey("SmartTP", false)
 end
 
-local function nearNPC(maxD)
-    local _, _, r = rig()
-    local res = {}
-    for _, c in ipairs(workspace:GetChildren()) do
-        if c:IsA("Model") and not isPlr(c) then
-            local h = c:FindFirstChildOfClass("Humanoid")
-            local a = c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart or c:FindFirstChild("Head")
-            if a and a:IsA("BasePart") and (not h or h.Health > 0) then
-                local d = r and (r.Position - a.Position).Magnitude or 0
-                if d <= maxD then table.insert(res, { a = a, d = d }) end
-            end
-        end
-    end
-    table.sort(res, function(x, y) return x.d < y.d end)
-    return res
-end
+local function smartTeleportToSavedSpot()
+    local targetCF = savedSpot or safeCF
+    if not targetCF or unloaded then return end
 
-local function clearExp()
-    for p, b in pairs(boxes) do if b then pcall(function() b:Destroy() end) end; boxes[p] = nil end
-    for p, s in pairs(origExp) do
-        if p and p.Parent then pcall(function() p.Size = s; p.CanCollide = false end) end
-        origExp[p] = nil
-    end
-end
-
-local function applyExp()
-    if unloaded then return end
-    local keep = {}
-    if cfg.Expand then
-        for _, it in ipairs(nearNPC(cfg.Range)) do
-            local a = it.a
-            keep[a] = true
-            if not origExp[a] then origExp[a] = a.Size end
-            pcall(function() a.Size = Vector3.new(cfg.Size, cfg.Size, cfg.Size); a.CanCollide = false; a.Massless = true end)
-            local b = boxes[a]
-            if not b or not b.Parent then
-                b = Instance.new("BoxHandleAdornment")
-                b.Adornee = a; b.ZIndex = 6; b.Color3 = Color3.fromRGB(70, 200, 255); b.Transparency = 0.75; b.Parent = CoreGui
-                boxes[a] = b
-            end
-            b.Size = Vector3.new(cfg.Size, cfg.Size, cfg.Size)
-        end
-    end
-    for p, b in pairs(boxes) do if not keep[p] then pcall(function() b:Destroy() end); boxes[p] = nil end end
-    for p, s in pairs(origExp) do
-        if not keep[p] then
-            if p and p.Parent then pcall(function() p.Size = s; p.CanCollide = false end) end
-            origExp[p] = nil
-        end
-    end
-end
-
-local function strike(bursts)
-    local ch, h, _ = rig()
-    if not ch or not h or #nearNPC(cfg.Size + 4) == 0 then return end
-    local tool = ch:FindFirstChildOfClass("Tool")
-    if not tool then
-        local bp = lp:FindFirstChildOfClass("Backpack")
-        tool = bp and bp:FindFirstChildOfClass("Tool")
-        if tool then pcall(function() h:EquipTool(tool) end) end
-    end
-    for _ = 1, bursts do
-        if unloaded then break end
-        pcall(function()
-            if tool and tool.Activate then tool:Activate() end
-            VirtualUser:ClickButton1(Vector2.new(600, 400))
-        end)
-    end
-end
-
--- مسار وتنقل سريع
-local function pruneWP(list)
-    if #list <= 2 then return list end
-    local out = { list[1] }
-    for i = 2, #list - 1 do
-        if (list[i].Position - out[#out].Position).Magnitude >= 5.5 then
-            table.insert(out, list[i])
-        end
-    end
-    table.insert(out, list[#list])
-    return out
-end
-
-local function followWP(list)
-    local pts = pruneWP(list or {})
-    if #pts == 0 or unloaded then return end
     local ch, h, r = rig()
     if not ch or not h or not r then return end
-    sess += 1; local myS = sess
-    moving = true; stopMove = false
-    ensureSC("ReturnPath", "رجوع"); syncKey("ReturnPath", true)
-    for i = 1, #pts do
-        if stopMove or sess ~= myS or unloaded then break end
-        local cCh, cH, cR = rig()
-        if not cCh or not cH or not cR then break end
-        local tgt = Vector3.new(pts[i].Position.X, math.max(pts[i].Position.Y, cfg.VoidY + 25), pts[i].Position.Z)
-        local st = cR.Position
-        local dist = (tgt - st).Magnitude
-        local steps = math.clamp(math.ceil(dist / 7.5), 1, 55)
-        for s = 1, steps do
-            if stopMove or sess ~= myS or unloaded then break end
-            local nCh, nH, nR = rig()
-            if not nCh or not nH or not nR then break end
-            local np = st:Lerp(tgt, s / steps)
-            breachWalls(np, nCh)
-            zero(nR)
-            pcall(function()
-                nH:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
-                nR.CFrame = CFrame.new(np)
-            end)
-            task.wait(0.055)
-        end
-    end
-    restoreWalls()
-    local _, eH, eR = rig()
-    zero(eR)
-    if eH then pcall(function() eH:ChangeState(Enum.HumanoidStateType.Running) end) end
-    if sess == myS then moving = false; stopMove = false; syncKey("ReturnPath", false) end
-end
 
-local function instantTP()
-    local tgtCF = savedSpot or pointA or waypoints[1] or safeCF
-    if not tgtCF or unloaded then return end
-    local ch, h, r = rig()
-    if not ch or not h or not r then return end
-    sess += 1; local myS = sess
-    moving = true; stopMove = false
-    ensureSC("InstantTP", "تنقل"); syncKey("InstantTP", true)
-    local dest = Vector3.new(tgtCF.Position.X, math.max(tgtCF.Position.Y, cfg.VoidY + 25), tgtCF.Position.Z)
-    local orig = r.Position
-    local hops = math.clamp(math.ceil((dest - orig).Magnitude / 16), 2, 12)
-    for i = 1, hops do
+    if moving then
+        stopMove = true
+        task.wait(0.05)
+    end
+
+    sess += 1
+    local myS = sess
+    moving = true
+    stopMove = false
+    removeGhostGlass()
+    ensureSC("SmartTP", "تنقل")
+    syncKey("SmartTP", true)
+    refreshAI()
+
+    local finalPos = targetCF.Position
+    local startPos = r.Position
+    local totalDist = (finalPos - startPos).Magnitude
+    local steps = math.clamp(math.ceil(totalDist / math.max(ai.stepDist, 3.5)), 1, 55)
+    local snapDetected = false
+
+    for i = 1, steps do
         if stopMove or sess ~= myS or unloaded then break end
+
         local cCh, cH, cR = rig()
         if not cCh or not cH or not cR then break end
-        local p = orig:Lerp(dest, i / hops)
-        breachWalls(p, cCh)
+
+        local alpha = i / steps
+        local stepPos = startPos:Lerp(finalPos, alpha)
+
+        ghostHideObstaclesAround(stepPos, cCh)
+
+        if i > 2 and cfg.AIGuard then
+            local drift = (cR.Position - stepPos).Magnitude
+            if drift > (ai.stepDist * 3.5) then
+                snapDetected = true
+                bumpAlert(true)
+            end
+        end
+
         zero(cR)
-        pcall(function() cH:ChangeState(Enum.HumanoidStateType.RunningNoPhysics); cR.CFrame = CFrame.new(p) end)
-        task.wait(0.03)
+        pcall(function()
+            cH:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
+            local lookAtPos = Vector3.new(finalPos.X, stepPos.Y, finalPos.Z)
+            if (lookAtPos - stepPos).Magnitude > 0.1 then
+                cR.CFrame = CFrame.lookAt(stepPos, lookAtPos)
+            else
+                cR.CFrame = CFrame.new(stepPos)
+            end
+        end)
+
+        task.wait(ai.stepDelay)
     end
+
     local _, fH, fR = rig()
     if fR and not stopMove and sess == myS then
-        breachWalls(dest, lp.Character)
+        ghostHideObstaclesAround(finalPos, lp.Character)
         zero(fR)
-        pcall(function() fR.CFrame = CFrame.new(dest) * tgtCF.Rotation; if fH then fH:ChangeState(Enum.HumanoidStateType.Running) end end)
+        pcall(function()
+            fR.CFrame = CFrame.new(finalPos) * targetCF.Rotation
+            if fH then
+                fH:ChangeState(Enum.HumanoidStateType.Running)
+            end
+        end)
+        lastRootY = fR.Position.Y
     end
-    task.delay(0.12, function()
-        restoreWalls()
-        if sess == myS then moving = false; stopMove = false; syncKey("InstantTP", false) end
+
+    bumpAlert(snapDetected)
+
+    task.delay(0.18, function()
+        restoreAllHiddenWalls()
+        if sess == myS then
+            moving = false
+            stopMove = false
+            if fR and fR.Position.Y > cfg.VoidY + 10 then
+                safeCF = fR.CFrame
+            end
+            syncKey("SmartTP", false)
+        end
     end)
 end
 
-local function setStealth(ch, onStealth)
+-- ==========================================
+-- الاختفاء والحماية
+-- ==========================================
+local function setStealth(ch, enabled)
     if not ch then return end
     for _, d in ipairs(ch:GetDescendants()) do
         if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
-            pcall(function() d.LocalTransparencyModifier = onStealth and 1 or 0 end)
+            pcall(function() d.LocalTransparencyModifier = enabled and 1 or 0 end)
         elseif d:IsA("Decal") or d:IsA("Texture") then
-            pcall(function() d.Transparency = onStealth and 1 or 0 end)
+            pcall(function() d.Transparency = enabled and 1 or 0 end)
         end
     end
 end
 
-local function unloadAll()
-    if unloaded then return end
-    unloaded = true; stopMove = true; moving = false
-    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    conns = {}
-    restoreWalls(); clearExp(); restoreDetails()
-    for _, b in pairs(shortcuts) do if b then pcall(function() b:Destroy() end) end end
-    shortcuts = {}
-    if lp.Character then setStealth(lp.Character, false) end
-    local _, h, r = rig()
-    if h then pcall(function() h.WalkSpeed = 16; if h.UseJumpPower then h.JumpPower = 50 else h.JumpHeight = 7.2 end end) end
-    zero(r)
-    if gui then pcall(function() gui:Destroy() end) end
-end
-
 on(lp.Idled:Connect(function()
-    if cfg.AFK and not unloaded then pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end) end
+    if cfg.AFK and not unloaded then
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+    end
 end))
-on(workspace.DescendantAdded:Connect(function(d)
-    if cfg.StripDetail and not unloaded then task.defer(function() if cfg.StripDetail and not unloaded then stripInst(d) end end) end
+
+on(UserInputService.JumpRequest:Connect(function()
+    removeGhostGlass()
 end))
 
 local function hookChar(ch)
     if not ch or unloaded then return end
-    mySizes = {}
     local h = ch:WaitForChild("Humanoid", 8)
     local r = ch:WaitForChild("HumanoidRootPart", 8)
     if not h or not r then return end
+
     safeCF = r.CFrame
-    if cfg.Stealth then task.wait(0.15); setStealth(ch, true) end
+    lastRootY = r.Position.Y
+
+    if cfg.Stealth then
+        task.wait(0.15)
+        setStealth(ch, true)
+    end
+
     on(h.StateChanged:Connect(function(_, ns)
+        if ns == Enum.HumanoidStateType.Jumping or ns == Enum.HumanoidStateType.Climbing then
+            removeGhostGlass()
+        end
         if cfg.Ragdoll and not unloaded and (ns == Enum.HumanoidStateType.Ragdoll or ns == Enum.HumanoidStateType.FallingDown) then
             pcall(function() h:ChangeState(Enum.HumanoidStateType.Running) end)
         end
     end))
+
     on(RunService.Heartbeat:Connect(function()
-        if unloaded or not ch.Parent or not h.Parent or not r.Parent or h.Health <= 0 then return end
-        local now = os.clock()
-        if cfg.ProtectMe then
-            for _, p in ipairs(ch:GetChildren()) do
-                if p:IsA("BasePart") then
-                    if not mySizes[p] then mySizes[p] = p.Size end
-                    if p.Size ~= mySizes[p] then pcall(function() p.Size = mySizes[p] end) end
+        if unloaded or not ch.Parent or not h.Parent or not r.Parent or h.Health <= 0 then
+            removeGhostGlass()
+            return
+        end
+
+        if cfg.Stealth then
+            setStealth(ch, true)
+        end
+
+        if moving then
+            ghostHideObstaclesAround(r.Position, ch)
+            removeGhostGlass()
+        else
+            updateGhostGlass(ch, h, r)
+        end
+
+        local canCheckVoid = cfg.Void and (not moving or not cfg.PassThroughVoid) and not cfg.GhostGlass
+        if canCheckVoid and r.Position.Y < cfg.VoidY then
+            bumpAlert(true)
+            local backCF = savedSpot or safeCF
+            if backCF then
+                pcall(function()
+                    r.CFrame = backCF
+                    zero(r)
+                end)
+            end
+            return
+        end
+
+        if cfg.Fling and not moving then
+            local v = r.AssemblyLinearVelocity.Magnitude
+            if v > 85 or v ~= v then
+                zero(r)
+                bumpAlert(true)
+                if safeCF then
+                    pcall(function() r.CFrame = safeCF end)
                 end
             end
         end
-        if recording and not moving and (now - lastTick) >= 0.35 then
-            local lw = waypoints[#waypoints]
-            if not lw or (r.Position - lw.Position).Magnitude >= 6.0 then
-                lastTick = now; table.insert(waypoints, r.CFrame); updUI()
-            end
-        end
-        if cfg.Stealth then setStealth(ch, true) end
-        if cfg.Expand and (now - lastScan) >= 1.1 then lastScan = now; applyExp() end
-        local sm = spamModes[cfg.SpamIdx] or spamModes[2]
-        if cfg.AutoHit and (now - lastHit) >= 0.24 then lastHit = now; strike(1) end
-        if cfg.Spam and (now - lastSpam) >= sm.d then lastSpam = now; strike(sm.b) end
-        if cfg.Void and r.Position.Y < cfg.VoidY then
-            local t = safeCF or savedSpot or pointA
-            if t then pcall(function() r.CFrame = t; zero(r) end) end
-            return
-        end
-        if cfg.Fling and not moving then
-            local v = r.AssemblyLinearVelocity.Magnitude
-            if v > 85 or v ~= v then zero(r); if safeCF then pcall(function() r.CFrame = safeCF end) end end
-        end
+
         if not moving and r.Position.Y > cfg.VoidY + 12 then
             safeCF = r.CFrame
-            if cfg.SpeedOn and h.WalkSpeed ~= cfg.SpeedVal then h.WalkSpeed = cfg.SpeedVal end
-            if cfg.JumpOn then
-                if h.UseJumpPower then if h.JumpPower ~= cfg.JumpVal then h.JumpPower = cfg.JumpVal end end
+            if cfg.SpeedOn and h.WalkSpeed ~= cfg.SpeedVal then
+                h.WalkSpeed = cfg.SpeedVal
+            end
+            if cfg.JumpOn and h.UseJumpPower and h.JumpPower ~= cfg.JumpVal then
+                h.JumpPower = cfg.JumpVal
             end
         end
     end))
 end
 
 if lp.Character then task.spawn(hookChar, lp.Character) end
-on(lp.CharacterAdded:Connect(function(ch) moving = false; restoreWalls(); task.spawn(hookChar, ch) end))
+on(lp.CharacterAdded:Connect(function(ch)
+    moving = false
+    restoreAllHiddenWalls()
+    removeGhostGlass()
+    task.spawn(hookChar, ch)
+end))
 
--- واجهة خفيفة
-if CoreGui:FindFirstChild("SimLiteUI") then CoreGui.SimLiteUI:Destroy() end
-gui = Instance.new("ScreenGui"); gui.Name = "SimLiteUI"; gui.Parent = CoreGui; gui.ResetOnSpawn = false
-holdCut = Instance.new("Frame"); holdCut.Size = UDim2.new(1, 0, 1, 0); holdCut.BackgroundTransparency = 1; holdCut.Parent = gui
+-- ==========================================
+-- الواجهة
+-- ==========================================
+if CoreGui:FindFirstChild("AISmartMoveUI") then
+    CoreGui.AISmartMoveUI:Destroy()
+end
+
+gui = Instance.new("ScreenGui")
+gui.Name = "AISmartMoveUI"
+gui.Parent = CoreGui
+gui.ResetOnSpawn = false
+
+holdCut = Instance.new("Frame")
+holdCut.Size = UDim2.new(1, 0, 1, 0)
+holdCut.BackgroundTransparency = 1
+holdCut.Parent = gui
 
 local ico = Instance.new("ImageButton")
-ico.Size = UDim2.new(0, 50, 0, 50); ico.Position = UDim2.new(0.06, 0, 0.35, 0)
-ico.BackgroundColor3 = Color3.fromRGB(24, 24, 34); ico.Image = "rbxassetid://6031097225"
-ico.ImageColor3 = Color3.fromRGB(185, 115, 255); ico.ScaleType = Enum.ScaleType.Fit
-ico.Active = true; ico.Draggable = true; ico.Parent = gui
+ico.Size = UDim2.new(0, 50, 0, 50)
+ico.Position = UDim2.new(0.06, 0, 0.35, 0)
+ico.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
+ico.Image = "rbxassetid://6031097225"
+ico.ImageColor3 = Color3.fromRGB(185, 115, 255)
+ico.ScaleType = Enum.ScaleType.Fit
+ico.Active = true
+ico.Draggable = true
+ico.Parent = gui
 Instance.new("UICorner", ico).CornerRadius = UDim.new(1, 0)
 
 local win = Instance.new("Frame")
-win.Size = UDim2.new(0, 330, 0, 430); win.Position = UDim2.new(0.5, -165, 0.14, 0)
-win.BackgroundColor3 = Color3.fromRGB(18, 18, 24); win.Active = true; win.Draggable = true; win.Visible = false; win.Parent = gui
+win.Size = UDim2.new(0, 325, 0, 440)
+win.Position = UDim2.new(0.5, -162.5, 0.13, 0)
+win.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+win.Active = true
+win.Draggable = true
+win.Visible = false
+win.Parent = gui
 Instance.new("UICorner", win).CornerRadius = UDim.new(0, 12)
 
-local hdr = Instance.new("Frame"); hdr.Size = UDim2.new(1, 0, 0, 38); hdr.BackgroundColor3 = Color3.fromRGB(28, 28, 38); hdr.Parent = win
+local hdr = Instance.new("Frame")
+hdr.Size = UDim2.new(1, 0, 0, 38)
+hdr.BackgroundColor3 = Color3.fromRGB(28, 28, 38)
+hdr.Parent = win
 Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 12)
-local ttl = Instance.new("TextLabel"); ttl.Size = UDim2.new(1, -44, 1, 0); ttl.Position = UDim2.new(0, 10, 0, 0); ttl.BackgroundTransparency = 1
-ttl.Text = "⚡ محاكاة الجريمة (نسخة خفيفة)"; ttl.TextColor3 = Color3.fromRGB(255, 255, 255); ttl.Font = Enum.Font.GothamBold; ttl.TextSize = 13; ttl.TextXAlignment = Enum.TextXAlignment.Left; ttl.Parent = hdr
-local cls = Instance.new("TextButton"); cls.Size = UDim2.new(0, 28, 0, 28); cls.Position = UDim2.new(1, -34, 0.5, -14)
-cls.BackgroundColor3 = Color3.fromRGB(145, 55, 255); cls.Text = "×"; cls.TextColor3 = Color3.fromRGB(255, 255, 255); cls.Font = Enum.Font.GothamBold; cls.Parent = hdr
+
+local ttl = Instance.new("TextLabel")
+ttl.Size = UDim2.new(1, -44, 1, 0)
+ttl.Position = UDim2.new(0, 10, 0, 0)
+ttl.BackgroundTransparency = 1
+ttl.Text = "⚡ تنقل AI + زجاج وهمي وجدران"
+ttl.TextColor3 = Color3.new(1, 1, 1)
+ttl.Font = Enum.Font.GothamBold
+ttl.TextSize = 13
+ttl.TextXAlignment = Enum.TextXAlignment.Left
+ttl.Parent = hdr
+
+local cls = Instance.new("TextButton")
+cls.Size = UDim2.new(0, 28, 0, 28)
+cls.Position = UDim2.new(1, -34, 0.5, -14)
+cls.BackgroundColor3 = Color3.fromRGB(145, 55, 255)
+cls.Text = "×"
+cls.TextColor3 = Color3.new(1, 1, 1)
+cls.Font = Enum.Font.GothamBold
+cls.Parent = hdr
 Instance.new("UICorner", cls).CornerRadius = UDim.new(0, 8)
+
 local function togWin() win.Visible = not win.Visible end
-ico.MouseButton1Click:Connect(togWin); cls.MouseButton1Click:Connect(togWin)
+ico.MouseButton1Click:Connect(togWin)
+cls.MouseButton1Click:Connect(togWin)
 
-local tabs = Instance.new("ScrollingFrame"); tabs.Size = UDim2.new(1, -12, 0, 32); tabs.Position = UDim2.new(0, 6, 0, 42)
-tabs.BackgroundTransparency = 1; tabs.ScrollBarThickness = 2; tabs.CanvasSize = UDim2.new(0, 560, 0, 32); tabs.Parent = win
-local tLay = Instance.new("UIListLayout"); tLay.FillDirection = Enum.FillDirection.Horizontal; tLay.Padding = UDim.new(0, 5); tLay.Parent = tabs
+local body = Instance.new("ScrollingFrame")
+body.Size = UDim2.new(1, -12, 1, -48)
+body.Position = UDim2.new(0, 6, 0, 44)
+body.BackgroundTransparency = 1
+body.ScrollBarThickness = 3
+body.CanvasSize = UDim2.new(0, 0, 0, 640)
+body.Parent = win
 
-local body = Instance.new("Frame"); body.Size = UDim2.new(1, -12, 1, -80); body.Position = UDim2.new(0, 6, 0, 78); body.BackgroundTransparency = 1; body.Parent = win
-local pages, tBtns = {}, {}
+local lay = Instance.new("UIListLayout")
+lay.Padding = UDim.new(0, 6)
+lay.SortOrder = Enum.SortOrder.LayoutOrder
+lay.Parent = body
 
-local function mkPage(n)
-    local p = Instance.new("ScrollingFrame"); p.Size = UDim2.new(1, 0, 1, 0); p.BackgroundTransparency = 1
-    p.ScrollBarThickness = 3; p.CanvasSize = UDim2.new(0, 0, 0, 620); p.Visible = false; p.Parent = body
-    local l = Instance.new("UIListLayout"); l.Padding = UDim.new(0, 6); l.SortOrder = Enum.SortOrder.LayoutOrder; l.Parent = p
-    pages[n] = p; return p
-end
-
-local function mkTab(n, lbl)
-    local b = Instance.new("TextButton"); b.Size = UDim2.new(0, 90, 0, 28); b.BackgroundColor3 = Color3.fromRGB(36, 36, 48)
-    b.Text = lbl; b.TextColor3 = Color3.fromRGB(230, 230, 240); b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Parent = tabs
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-    b.MouseButton1Click:Connect(function()
-        for k, f in pairs(pages) do f.Visible = (k == n) end
-        for k, tb in pairs(tBtns) do tb.BackgroundColor3 = (k == n) and Color3.fromRGB(145, 55, 255) or Color3.fromRGB(36, 36, 48) end
-    end)
-    tBtns[n] = b
-end
-
-local function mkBtn(par, txt, col, fn)
-    local b = Instance.new("TextButton"); b.Size = UDim2.new(1, -4, 0, 34); b.BackgroundColor3 = col
-    b.Text = txt; b.TextColor3 = Color3.fromRGB(255, 255, 255); b.Font = Enum.Font.GothamSemibold; b.TextSize = 12; b.Parent = par
+local function mkBtn(txt, col, fn)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -4, 0, 35)
+    b.BackgroundColor3 = col
+    b.Text = txt
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamSemibold
+    b.TextSize = 12
+    b.Parent = body
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
     b.MouseButton1Click:Connect(function() fn(b) end)
     return b
 end
 
-local function mkTog(par, lbl, st, fn)
+local function mkTog(lbl, st, fn)
     local s = st
     local function paint(b)
         b.Text = lbl .. (s and " : مفعل ✅" or " : مطفأ ❌")
         b.BackgroundColor3 = s and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(45, 45, 60)
     end
-    local b = mkBtn(par, lbl, Color3.fromRGB(45, 45, 60), function(self) s = not s; paint(self); fn(s) end)
-    paint(b); return b
+    local b = mkBtn(lbl, Color3.fromRGB(45, 45, 60), function(self)
+        s = not s
+        paint(self)
+        fn(s)
+    end)
+    paint(b)
+    return b
 end
 
-local function mkBound(par, k, short, lbl, getFn, setFn)
-    local b = mkBtn(par, lbl, Color3.fromRGB(45, 45, 60), function() setFeat(k, not getFn()) end)
+local function mkBound(k, short, lbl, getFn, setFn)
+    local b = mkBtn(lbl, Color3.fromRGB(45, 45, 60), function()
+        setFeat(k, not getFn())
+    end)
     bindings[k] = {
-        btn = b, short = short, lbl = lbl, get = getFn,
-        fn = setFn, set = function(v) setFeat(k, v) end
+        btn = b,
+        short = short,
+        lbl = lbl,
+        get = getFn,
+        fn = setFn,
+        set = function(v) setFeat(k, v) end
     }
     syncKey(k, getFn())
     return b
 end
 
-local pQuick = mkPage("Quick")
-local pLag = mkPage("Lag")
-local pTP = mkPage("TP")
-local pCmb = mkPage("Cmb")
-local pPly = mkPage("Ply")
-local pPrt = mkPage("Prt")
-
-mkTab("Quick", "🎛️ سريعة")
-mkTab("Lag", "📉 لاگ")
-mkTab("TP", "🛤️ تنقل")
-mkTab("Cmb", "⚔️ ضرب")
-mkTab("Ply", "⚡ حركة")
-mkTab("Prt", "🛡️ حماية")
-pages["Quick"].Visible = true; tBtns["Quick"].BackgroundColor3 = Color3.fromRGB(145, 55, 255)
-
--- سريعة
-mkBound(pQuick, "InstantTP", "تنقل", "⚡ تنقل فوري للمكان المحفوظ", function() return moving end, function(v)
-    if v then task.spawn(instantTP) else stopMove = true; moving = false; restoreWalls() end
-end)
-mkBound(pQuick, "Expand", "مجسم", "🧊 مكبر مجسم NPC", function() return cfg.Expand end, function(v) cfg.Expand = v; applyExp() end)
-mkBound(pQuick, "AutoHit", "ضرب", "⚔️ ضرب تلقائي", function() return cfg.AutoHit end, function(v) cfg.AutoHit = v end)
-mkBound(pQuick, "Spam", "اسبام", "⚡ اسبام ضرب", function() return cfg.Spam end, function(v) cfg.Spam = v end)
-mkBound(pQuick, "Stealth", "اختفاء", "👻 اختفاء محلي", function() return cfg.Stealth end, function(v) cfg.Stealth = v; if lp.Character then setStealth(lp.Character, v) end end)
-mkBound(pQuick, "Speed", "سرعة", "🏃 سرعة آمنة (19)", function() return cfg.SpeedOn end, function(v) cfg.SpeedOn = v; local _, h = rig(); if h and not v then h.WalkSpeed = 16 end end)
-mkBound(pQuick, "Jump", "قفز", "🦘 قفز آمن (54)", function() return cfg.JumpOn end, function(v) cfg.JumpOn = v; local _, h = rig(); if h and not v and h.UseJumpPower then h.JumpPower = 50 end end)
-mkBound(pQuick, "RecordA", "مسارA", "📍 تسجيل من A", function() return recording end, function(v)
-    local _, _, r = rig(); if not r then return end
-    if v then recording = true; pointA = r.CFrame; savedSpot = r.CFrame; waypoints = { r.CFrame } else recording = false; waypoints = pruneWP(waypoints) end
-    updUI()
-end)
-mkBound(pQuick, "ReturnPath", "رجوع", "↩️ رجوع بالمسار", function() return moving end, function(v)
-    if v then
-        if #waypoints == 0 then task.spawn(instantTP)
-        else
-            local rev = {}; for i = #waypoints, 1, -1 do table.insert(rev, waypoints[i]) end
-            task.spawn(function() followWP(rev) end)
+mkBtn("📌 حفظ مكاني الحالي", Color3.fromRGB(65, 120, 210), function(b)
+    local _, _, r = rig()
+    if r then
+        savedSpot = r.CFrame
+        if r.Position.Y > cfg.VoidY + 10 then
+            safeCF = r.CFrame
         end
-    else stopMove = true; moving = false; restoreWalls() end
+        b.Text = "📌 تم حفظ المكان ✅"
+        task.wait(1)
+        if b and b.Parent then b.Text = "📌 حفظ مكاني الحالي" end
+    end
 end)
 
--- لاگ
-mkTog(pLag, "✨ إزالة التفاصيل والسطح واضح", cfg.StripDetail, function(v)
-    cfg.StripDetail = v; if v then runStripLight() else restoreDetails() end
+mkBound("SmartTP", "تنقل", "⚡ تنقل AI لمكاني المحفوظ", function() return moving end, function(v)
+    if v then
+        task.spawn(smartTeleportToSavedSpot)
+    else
+        stopCurrentMove()
+    end
 end)
-local rngB = mkBtn(pLag, "", Color3.fromRGB(55, 95, 165), function(b)
-    rangeIdx = (rangeIdx % #ranges) + 1; cfg.Range = ranges[rangeIdx]
-    b.Text = "📡 مدى الكشف: " .. cfg.Range .. "m"; applyExp()
-end)
-rngB.Text = "📡 مدى الكشف: " .. cfg.Range .. "m"
 
--- تنقل
-mkBtn(pTP, "📌 حفظ مكاني الحالي", Color3.fromRGB(65, 120, 210), function(b)
-    local _, _, r = rig(); if r then savedSpot = r.CFrame; if not pointA then pointA = r.CFrame end; b.Text = "📌 تم الحفظ ✅"; task.wait(1); b.Text = "📌 حفظ مكاني الحالي" end
+mkTog("🪟 زجاج وهمي جوة رجليك (يروح بالصعود)", cfg.GhostGlass, function(v)
+    cfg.GhostGlass = v
+    if not v then removeGhostGlass() end
 end)
-mkBtn(pTP, "⚡ تنقل فوري للمكان المحفوظ", Color3.fromRGB(220, 155, 35), function() task.spawn(instantTP) end)
-mkTog(pTP, "🧱 اختراق جدران قوي", cfg.WallBreach, function(v) cfg.WallBreach = v; if not v then restoreWalls() end end)
-local wpInfo = mkBtn(pTP, "", Color3.fromRGB(42, 46, 62), function() end)
-table.insert(uiUpdaters, function() wpInfo.Text = "📌 نقاط المسار: " .. #waypoints .. (recording and " (يسجل)" or "") end)
-updUI()
-mkBtn(pTP, "↩️ رجوع بنفس المسار", Color3.fromRGB(35, 145, 90), function()
-    if #waypoints > 0 then
-        local rev = {}; for i = #waypoints, 1, -1 do table.insert(rev, waypoints[i]) end
-        task.spawn(function() followWP(rev) end)
-    else task.spawn(instantTP) end
-end)
-mkBtn(pTP, "🗑️ حذف المسار وحذف السكربت", Color3.fromRGB(195, 42, 58), function() unloadAll() end)
 
--- ضرب
-mkTog(pCmb, "🧊 مكبر مجسم NPC", cfg.Expand, function(v) setFeat("Expand", v) end)
-mkTog(pCmb, "⚔️ ضرب تلقائي", cfg.AutoHit, function(v) setFeat("AutoHit", v) end)
-mkTog(pCmb, "⚡ اسبام ضرب", cfg.Spam, function(v) setFeat("Spam", v) end)
-local szB = mkBtn(pCmb, "", Color3.fromRGB(55, 50, 82), function(b)
-    cfg.Size = (cfg.Size >= 20) and 5 or (cfg.Size + 2)
-    b.Text = "📐 حجم المجسم: " .. cfg.Size .. " (اضغط للتغيير)"; applyExp()
+mkTog("🕳️ عبور من خلال الفويد أثناء التنقل", cfg.PassThroughVoid, function(v)
+    cfg.PassThroughVoid = v
 end)
-szB.Text = "📐 حجم المجسم: " .. cfg.Size .. " (اضغط للتغيير)"
-local smB = mkBtn(pCmb, "", Color3.fromRGB(145, 65, 45), function(b)
-    cfg.SpamIdx = (cfg.SpamIdx % #spamModes) + 1
-    b.Text = "🔥 قوة الاسبام: " .. spamModes[cfg.SpamIdx].n
+
+mkTog("👻 إخفاء وهمي للجدران وإرجاعها", cfg.GhostHideWalls, function(v)
+    cfg.GhostHideWalls = v
+    if not v then restoreAllHiddenWalls() end
 end)
-smB.Text = "🔥 قوة الاسبام: " .. spamModes[cfg.SpamIdx].n
 
--- حركة
-mkTog(pPly, "سرعة آمنة (19)", cfg.SpeedOn, function(v) setFeat("Speed", v) end)
-mkTog(pPly, "قفز آمن (54)", cfg.JumpOn, function(v) setFeat("Jump", v) end)
+mkTog("🧠 حماية مدعومة بالذكاء الاصطناعي", cfg.AIGuard, function(v)
+    cfg.AIGuard = v
+    if not v then ai.alert = 0 end
+    refreshAI()
+end)
 
--- حماية
-mkTog(pPrt, "👻 اختفاء محلي", cfg.Stealth, function(v) setFeat("Stealth", v) end)
-mkTog(pPrt, "حماية الفويد", cfg.Void, function(v) cfg.Void = v end)
-mkTog(pPrt, "حماية السقوط", cfg.Ragdoll, function(v) cfg.Ragdoll = v end)
-mkTog(pPrt, "ضد القذف", cfg.Fling, function(v) cfg.Fling = v end)
-mkTog(pPrt, "منع الخمول AFK", cfg.AFK, function(v) cfg.AFK = v end)
-mkBtn(pPrt, "🛑 إيقاف الحركة", Color3.fromRGB(130, 60, 165), function() stopMove = true; sess += 1; moving = false; restoreWalls() end)
+aiBtnRef = mkBtn("🧠 AI: مستقر وهادئ", Color3.fromRGB(45, 65, 95), function()
+    ai.alert = 0
+    refreshAI()
+end)
+refreshAI()
+
+mkTog("👻 اختفاء محلي", cfg.Stealth, function(v)
+    setFeat("Stealth", v)
+end)
+
+mkTog("🏃 سرعة آمنة (19)", cfg.SpeedOn, function(v)
+    setFeat("Speed", v)
+end)
+
+mkTog("🦘 قفز آمن (54)", cfg.JumpOn, function(v)
+    setFeat("Jump", v)
+end)
+
+mkTog("🛡️ حماية الفويد", cfg.Void, function(v) cfg.Void = v end)
+mkTog("🛡️ حماية السقوط", cfg.Ragdoll, function(v) cfg.Ragdoll = v end)
+mkTog("🛡️ حماية ضد القذف", cfg.Fling, function(v) cfg.Fling = v end)
+mkTog("⏳ منع الخمول AFK", cfg.AFK, function(v) cfg.AFK = v end)
+
+mkBtn("🛑 إيقاف التنقل فوراً", Color3.fromRGB(130, 60, 165), function()
+    stopCurrentMove()
+end)
