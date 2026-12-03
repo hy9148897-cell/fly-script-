@@ -1,5 +1,5 @@
--- [[ CRIMINAL SIMULATOR - FIXED UI, PERSISTENT SHORTCUTS & TWO-WAY SYNC ]] --
--- واجهة مصححة بالكامل + اختصار يبقى على الشاشة + تفعيل وإطفاء متبادل بين الاختصار والميزة الرئيسية
+-- [[ CRIMINAL SIMULATOR - SMART PATH PRUNING, ANTI-SPIN & ADVANCED BYPASS ]] --
+-- تصفية نقاط المسار داخل البيت + منع الفرة والانكشاف بالرجوع + انتقال اختراق متطور
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -30,6 +30,9 @@ local Config = {
     AISmartSlowdown = true,
     AdaptiveLagAI = true,
     StripDetailsVisibleSurface = false,
+    SmartPathPrune = true,        -- تصفية النقاط الكثيرة داخل البيت ومنع الفرة
+    AdvancedBypassMove = true,    -- انتقال اختراق متطور (تجاوز آمن للعوائق والفرّات)
+    AntiExposeOnReturn = true,    -- منع الدوران والانكشاف أثناء الرجوع
     StealthEnabled = false,
     ModelExpandEnabled = false,
     AutoHitEnabled = false,
@@ -41,8 +44,8 @@ local Config = {
     MaxModelSize = 22,
     ScanRangeIndex = 1,
     ScanRadius = 35,
-    PathSampleDist = 4.5,
-    PathSampleInterval = 0.30,
+    PathSampleDist = 6.5,         -- مسافة أوسع لتقليل نقاط البيت الكثيرة
+    PathSampleInterval = 0.35,
     NearbyRadius = 75,
     SafeSpeedEnabled = false,
     SafeSpeedValue = 19,
@@ -107,6 +110,7 @@ local ShortcutButtons = {}
 local FeatureBindings = {}
 local SavedPartDetails = {}
 local SavedDetailObjects = {}
+local TempNoclipParts = {}
 local DetailScanActive = false
 local IsMoving = false
 local CancelMove = false
@@ -204,15 +208,91 @@ local function RegisterServerReaction(detectedIssue)
     RefreshSpeedProfile()
 end
 
+-- ==========================================
+-- 1. اختراق متطور مؤقت للعوائق أثناء الانتقال والرجوع
+-- ==========================================
+
+local function RestoreTempBypassParts()
+    for part, origCollide in pairs(TempNoclipParts) do
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = origCollide
+            end)
+        end
+        TempNoclipParts[part] = nil
+    end
+end
+
+local function ApplyBypassAroundPos(centerPos, char)
+    if not Config.AdvancedBypassMove then return end
+    local overlap = OverlapParams.new()
+    overlap.FilterType = Enum.RaycastFilterType.Exclude
+    local excl = {}
+    if char then table.insert(excl, char) end
+    if workspace.CurrentCamera then table.insert(excl, workspace.CurrentCamera) end
+    overlap.FilterDescendantsInstances = excl
+
+    local ok, parts = pcall(function()
+        return workspace:GetPartBoundsInRadius(centerPos, 5.5, overlap)
+    end)
+    if not ok or not parts then return end
+
+    for _, part in ipairs(parts) do
+        if part:IsA("BasePart") and part.CanCollide then
+            local maxDim = math.max(part.Size.X, part.Size.Y, part.Size.Z)
+            -- اختراق العوائق والأثاث والجدران المتوسطة/الرفيعة فقط دون لمس الأرضيات الضخمة
+            if maxDim <= 16 and part.Name ~= "Baseplate" then
+                if TempNoclipParts[part] == nil then
+                    TempNoclipParts[part] = part.CanCollide
+                end
+                pcall(function()
+                    part.CanCollide = false
+                end)
+            end
+        end
+    end
+end
+
 local function ReleaseMove()
     IsMoving = false
     CancelMove = false
+    RestoreTempBypassParts()
     local _, _, root = GetRig()
     ZeroVel(root)
 end
 
 -- ==========================================
--- 1. إزالة التفاصيل والواقعية مع إبقاء السطح واضحاً ومشافاً
+-- 2. تصفية نقاط المسار داخل البيت (إزالة النقاط الزائدة والفرّات)
+-- ==========================================
+
+local function PruneHouseWaypoints(rawPoints)
+    if not Config.SmartPathPrune or #rawPoints <= 2 then
+        return rawPoints
+    end
+
+    local cleaned = { rawPoints[1] }
+
+    for i = 2, #rawPoints - 1 do
+        local prev = cleaned[#cleaned].Position
+        local curr = rawPoints[i].Position
+        local nxt = rawPoints[i + 1].Position
+
+        local distFromPrev = (curr - prev).Magnitude
+        -- تخطي النقاط المتقاربة جداً أو التي تعود لنفس الموضع (تسبب فرة داخل البيت)
+        local backTrackDist = (nxt - prev).Magnitude
+        local loopDist = (curr - nxt).Magnitude
+
+        if distFromPrev >= 5.0 and not (backTrackDist < 3.0 and loopDist < 6.0) then
+            table.insert(cleaned, rawPoints[i])
+        end
+    end
+
+    table.insert(cleaned, rawPoints[#rawPoints])
+    return cleaned
+end
+
+-- ==========================================
+-- 3. إزالة التفاصيل والواقعية مع إبقاء السطح واضحاً ومشافاً
 -- ==========================================
 
 local function IsProtectedDescendant(inst)
@@ -312,7 +392,7 @@ local function StartChunkedDetailStrip()
 end
 
 -- ==========================================
--- 2. الذكاء الاصطناعي لإدارة اللاگ وذكاء كل ميزة
+-- 4. الذكاء الاصطناعي لإدارة اللاگ وذكاء كل ميزة
 -- ==========================================
 
 local function TuneFeaturesByDeviceAI(dt)
@@ -378,7 +458,7 @@ local function TuneFeaturesByDeviceAI(dt)
 end
 
 -- ==========================================
--- 3. اختصار يبقى على الشاشة + ربط متبادل (تشغيل/إطفاء) مع الميزة الرئيسية
+-- 5. اختصار يبقى على الشاشة + ربط متبادل مع الميزة الرئيسية
 -- ==========================================
 
 local function EnsureShortcutExists(key, shortLabel, accentColor)
@@ -456,7 +536,7 @@ local function SetFeatureEnabled(key, active)
 end
 
 -- ==========================================
--- 4. حماية مجسم اللاعب + مكبر مجسم الـ NPC + ضرب تلقائي واسبام ضرب
+-- 6. حماية مجسم اللاعب + مكبر مجسم الـ NPC + ضرب تلقائي واسبام ضرب
 -- ==========================================
 
 local function GuardMyCharacterModel(char)
@@ -676,7 +756,7 @@ local function CycleScanRange()
 end
 
 -- ==========================================
--- 5. تسجيل المسار (A -> B) وحذفه والرجوع به
+-- 7. تسجيل المسار (A -> B) وحذفه وتصفيته والرجوع به
 -- ==========================================
 
 local function StartRecordingPathA()
@@ -704,6 +784,7 @@ local function FinishRecordingPathB()
         table.insert(PathData.Waypoints, root.CFrame)
     end
 
+    PathData.Waypoints = PruneHouseWaypoints(PathData.Waypoints)
     RefreshPathUI()
     RefreshFeatureStateUI("RecordA")
 end
@@ -736,7 +817,7 @@ local function SampleRecordedPath()
 end
 
 -- ==========================================
--- 6. الاختفاء المحلي + كشف القريبين + الإنقاذ
+-- 8. الاختفاء المحلي + كشف القريبين + الإنقاذ
 -- ==========================================
 
 local function ApplyStealth(char, hidden)
@@ -814,7 +895,7 @@ local function RescueToSafeSpot()
 end
 
 -- ==========================================
--- 7. إلغاء وحذف السكربت بالكامل
+-- 9. إلغاء وحذف السكربت بالكامل
 -- ==========================================
 
 local function UnloadEntireScript()
@@ -829,6 +910,7 @@ local function UnloadEntireScript()
     end
     Connections = {}
 
+    RestoreTempBypassParts()
     ClearModelBoxes()
     RestoreExpandedModels()
     RestoreStrippedDetails()
@@ -988,11 +1070,12 @@ Track(LocalPlayer.CharacterAdded:Connect(function(char)
 end))
 
 -- ==========================================
--- 8. تتبع نفس المسار (يحافظ على الارتفاع داخل المباني)
+-- 10. تتبع / رجوع المسار المصفّى مع منع الفرة والانكشاف + اختراق متطور
 -- ==========================================
 
 local function FollowExactWaypoints(pointsList)
-    if not pointsList or #pointsList == 0 or ScriptUnloaded then return end
+    local effectivePoints = PruneHouseWaypoints(pointsList or {})
+    if #effectivePoints == 0 or ScriptUnloaded then return end
 
     if IsMoving then
         CancelMove = true
@@ -1025,10 +1108,10 @@ local function FollowExactWaypoints(pointsList)
     local snapCount = 0
     local serverReacted = false
 
-    for idx = 1, #pointsList do
+    for idx = 1, #effectivePoints do
         if CancelMove or SessionCounter ~= mySession or ScriptUnloaded then break end
 
-        local wpCF = pointsList[idx]
+        local wpCF = effectivePoints[idx]
         local cChar, cHum, cRoot = GetRig()
         if not cChar or not cHum or not cRoot then break end
 
@@ -1037,10 +1120,15 @@ local function FollowExactWaypoints(pointsList)
         local startPos = cRoot.Position
         local segDist = (targetPos - startPos).Magnitude
 
+        -- إذا كانت النقطة قريبة جداً أو خلفية تسبب فرة، نتجاوزها مباشرة نحو النقطة الأبعد
+        if segDist < 2.2 and idx < #effectivePoints then
+            continue
+        end
+
         if segDist > 1.8 then
-            local stepSize = AIState.ActiveStep
+            local stepSize = math.max(AIState.ActiveStep, 6.5)
             local stepDelay = AIState.ActiveDelay
-            local steps = math.clamp(math.ceil(segDist / stepSize), 1, 90)
+            local steps = math.clamp(math.ceil(segDist / stepSize), 1, 75)
 
             for s = 1, steps do
                 if CancelMove or SessionCounter ~= mySession or ScriptUnloaded then break end
@@ -1052,13 +1140,17 @@ local function FollowExactWaypoints(pointsList)
                 local nextPos = startPos:Lerp(targetPos, alpha)
                 nextPos = Vector3.new(nextPos.X, math.max(nextPos.Y, Config.VoidLimitY + 25), nextPos.Z)
 
+                if Config.AdvancedBypassMove then
+                    ApplyBypassAroundPos(nextPos, nChar)
+                end
+
                 if s > 2 then
                     local gap = (nRoot.Position - nextPos).Magnitude
-                    if gap > (stepSize * 3.0) then
+                    if gap > (stepSize * 3.2) then
                         snapCount += 1
                         serverReacted = true
                         RegisterServerReaction(true)
-                        stepSize = AIState.ActiveStep
+                        stepSize = math.max(AIState.ActiveStep, 5.0)
                         stepDelay = AIState.ActiveDelay
                         if snapCount >= 3 then break end
                     end
@@ -1066,9 +1158,14 @@ local function FollowExactWaypoints(pointsList)
 
                 ZeroVel(nRoot)
                 pcall(function()
-                    local lookTarget = Vector3.new(targetPos.X, nextPos.Y, targetPos.Z)
-                    if (lookTarget - nextPos).Magnitude > 0.05 then
-                        nRoot.CFrame = CFrame.lookAt(nextPos, lookTarget)
+                    if Config.AntiExposeOnReturn then
+                        -- يحافظ على اتجاه ثابت ومستقيم نحو الهدف لمنع الفرة والانكشاف
+                        local lookTarget = Vector3.new(targetPos.X, nextPos.Y, targetPos.Z)
+                        if (lookTarget - nextPos).Magnitude > 0.08 then
+                            nRoot.CFrame = CFrame.lookAt(nextPos, lookTarget)
+                        else
+                            nRoot.CFrame = CFrame.new(nextPos)
+                        end
                     else
                         nRoot.CFrame = CFrame.new(nextPos)
                     end
@@ -1085,6 +1182,7 @@ local function FollowExactWaypoints(pointsList)
 
     local _, _, eRoot = GetRig()
     ZeroVel(eRoot)
+    RestoreTempBypassParts()
     AIState.LastMoveEnd = os.clock()
 
     if eRoot and eRoot.Position.Y > Config.VoidLimitY + 12 then
@@ -1099,9 +1197,10 @@ end
 
 local function ReturnAlongSamePath()
     if #PathData.Waypoints == 0 then return end
+    local pruned = PruneHouseWaypoints(PathData.Waypoints)
     local reversed = {}
-    for i = #PathData.Waypoints, 1, -1 do
-        table.insert(reversed, PathData.Waypoints[i])
+    for i = #pruned, 1, -1 do
+        table.insert(reversed, pruned[i])
     end
     FollowExactWaypoints(reversed)
 end
@@ -1112,15 +1211,15 @@ local function ForwardAlongSamePath()
 end
 
 -- ==========================================
--- 9. الأيقونة العائمة الصغيرة + حاوية الاختصارات + واجهة التحكم
+-- 11. الأيقونة العائمة الصغيرة + حاوية الاختصارات + واجهة التحكم
 -- ==========================================
 
-if CoreGui:FindFirstChild("CriminalSim_FixedMainUI") then
-    CoreGui.CriminalSim_FixedMainUI:Destroy()
+if CoreGui:FindFirstChild("CriminalSim_BypassPathUI") then
+    CoreGui.CriminalSim_BypassPathUI:Destroy()
 end
 
 ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "CriminalSim_FixedMainUI"
+ScreenGui.Name = "CriminalSim_BypassPathUI"
 ScreenGui.Parent = CoreGui
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -1184,7 +1283,7 @@ local TitleLabel = Instance.new("TextLabel")
 TitleLabel.Size = UDim2.new(1, -50, 1, 0)
 TitleLabel.Position = UDim2.new(0, 12, 0, 0)
 TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "🎛️ محاكاة الجريمة | ميزات واختصارات"
+TitleLabel.Text = "🚀 محاكاة الجريمة | اختراق ومسار ذكي"
 TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 14
@@ -1238,7 +1337,7 @@ local function CreatePage(name)
     page.Size = UDim2.new(1, 0, 1, 0)
     page.BackgroundTransparency = 1
     page.ScrollBarThickness = 4
-    page.CanvasSize = UDim2.new(0, 0, 0, 700)
+    page.CanvasSize = UDim2.new(0, 0, 0, 740)
     page.Visible = false
     page.Parent = PagesContainer
 
@@ -1344,10 +1443,97 @@ CreateTabButton("Combat", "⚔️ مجسم وضرب")
 CreateTabButton("Quick", "🎛️ ميزات سريعة")
 CreateTabButton("Lag", "📉 قائمة لاگ")
 
-Pages["Quick"].Visible = true
-TabButtons["Quick"].BackgroundColor3 = Color3.fromRGB(145, 55, 255)
+Pages["Teleport"].Visible = true
+TabButtons["Teleport"].BackgroundColor3 = Color3.fromRGB(145, 55, 255)
 
--- 1. قائمة ميزات سريعة (بدون الحماية) + اختصار يضل على الشاشة + تفعيل/إطفاء متبادل مع الميزة الرئيسية
+-- قائمة المسار + تصفية نقاط البيت ومنع الفرة + انتقال اختراق متطور
+local speedPresetBtn
+local aiStatusBtn
+local pathInfoBtn
+
+local function UpdatePathInfo()
+    if not pathInfoBtn then return end
+    local stateLabel = PathData.Recording and "يسجل الآن..." or (#PathData.Waypoints > 0 and "محفوظ" or "فارغ")
+    local hasA = PathData.PointA and "A✅" or "A❌"
+    local hasB = PathData.PointB and "B✅" or "B❌"
+    pathInfoBtn.Text = string.format("📌 المسار: %s | %s %s | نقاط: %d", stateLabel, hasA, hasB, #PathData.Waypoints)
+end
+
+PathStatusUpdater = UpdatePathInfo
+
+local function UpdateSpeedButtons()
+    local preset = SpeedPresets[Config.SpeedPresetIndex] or SpeedPresets[2]
+    if speedPresetBtn then
+        speedPresetBtn.Text = "⚙️ سرعة تتبع المسار: " .. preset.Name
+    end
+    if aiStatusBtn then
+        aiStatusBtn.Text = "📊 حالة الذكاء: " .. AIState.StatusText
+        aiStatusBtn.BackgroundColor3 = AIState.ForcedSlowMode and Color3.fromRGB(185, 115, 25) or Color3.fromRGB(45, 45, 65)
+    end
+end
+
+StatusUpdater = UpdateSpeedButtons
+
+AddToggleBtn(pTeleport, "🚀 انتقال اختراق متطور (Smart Bypass)", Config.AdvancedBypassMove, function(v)
+    Config.AdvancedBypassMove = v
+    if not v then RestoreTempBypassParts() end
+end)
+
+AddToggleBtn(pTeleport, "✂️ تصفية نقاط البيت ومنع الفرة", Config.SmartPathPrune, function(v)
+    Config.SmartPathPrune = v
+    if v and #PathData.Waypoints > 2 then
+        PathData.Waypoints = PruneHouseWaypoints(PathData.Waypoints)
+        UpdatePathInfo()
+    end
+end)
+
+AddToggleBtn(pTeleport, "🛡️ منع الدوران والانكشاف بالرجوع", Config.AntiExposeOnReturn, function(v)
+    Config.AntiExposeOnReturn = v
+end)
+
+speedPresetBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(95, 55, 175), function()
+    Config.SpeedPresetIndex += 1
+    if Config.SpeedPresetIndex > #SpeedPresets then
+        Config.SpeedPresetIndex = 1
+    end
+    AIState.ForcedSlowMode = false
+    RefreshSpeedProfile()
+end)
+
+aiStatusBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(45, 45, 65), function()
+    AIState.AlertLevel = 0
+    AIState.ForcedSlowMode = false
+    RefreshSpeedProfile()
+end)
+
+pathInfoBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(42, 46, 62), function()
+    UpdatePathInfo()
+end)
+
+RefreshSpeedProfile()
+UpdatePathInfo()
+
+AddActionBtn(pTeleport, "📍 حفظ وبدء تسجيل المسار من (A)", Color3.fromRGB(45, 105, 185), function()
+    SetFeatureEnabled("RecordA", true)
+end)
+
+AddActionBtn(pTeleport, "🏁 حفظ نهاية المسار عند (B)", Color3.fromRGB(45, 135, 185), function()
+    SetFeatureEnabled("RecordA", false)
+end)
+
+AddActionBtn(pTeleport, "↩️ رجوع بنفس المسار (B → A)", Color3.fromRGB(35, 145, 90), function()
+    SetFeatureEnabled("ReturnPath", true)
+end)
+
+AddActionBtn(pTeleport, "➡️ تتبع بنفس المسار (A → B)", Color3.fromRGB(35, 125, 130), function()
+    task.spawn(ForwardAlongSamePath)
+end)
+
+AddActionBtn(pTeleport, "🗑️ حذف المسار المحفوظ", Color3.fromRGB(185, 50, 62), function()
+    DeleteRecordedPath()
+end)
+
+-- قائمة ميزات سريعة
 CreateBoundFeatureBtn(pQuick, "ModelExpand", "مجسم", "🧊 مكبر مجسم الـ NPC", Color3.fromRGB(70, 200, 255), function()
     return Config.ModelExpandEnabled
 end, function(v)
@@ -1413,7 +1599,7 @@ end, function(v)
     end
 end)
 
--- 2. قائمة اللاگ (إزالة التفاصيل مع إبقاء السطح واضحاً + AI اللاگ حسب الجهاز)
+-- قائمة اللاگ
 local lagAiStatusBtn
 local rangeLagBtn
 
@@ -1453,7 +1639,7 @@ end)
 
 RefreshLagTabUI()
 
--- 3. قائمة مجسم وضرب
+-- قائمة مجسم وضرب
 local modelSizeLabelBtn
 local spamModeBtn
 local modelAiBtn
@@ -1541,7 +1727,7 @@ end)
 
 RefreshModelButtons()
 
--- 4. قائمة منطقة وحذف
+-- قائمة منطقة وحذف
 AddActionBtn(pExtras, "🔄 تحديث المجسم ضمن المنطقة الآن", Color3.fromRGB(45, 130, 115), function()
     ApplyNpcModelScale()
 end)
@@ -1550,7 +1736,7 @@ AddActionBtn(pExtras, "🗑️ حذف السكربت بالكامل من الل�
     UnloadEntireScript()
 end)
 
--- 5. قائمة الحركة
+-- قائمة الحركة
 AddToggleBtn(pPlayer, "سرعة آمنة (19)", Config.SafeSpeedEnabled, function(v)
     SetFeatureEnabled("SafeSpeed", v)
 end)
@@ -1559,77 +1745,7 @@ AddToggleBtn(pPlayer, "قفز آمن (54)", Config.SafeJumpEnabled, function(v)
     SetFeatureEnabled("SafeJump", v)
 end)
 
--- 6. قائمة المسار
-local speedPresetBtn
-local aiStatusBtn
-local pathInfoBtn
-
-local function UpdatePathInfo()
-    if not pathInfoBtn then return end
-    local stateLabel = PathData.Recording and "يسجل الآن..." or (#PathData.Waypoints > 0 and "محفوظ" or "فارغ")
-    local hasA = PathData.PointA and "A✅" or "A❌"
-    local hasB = PathData.PointB and "B✅" or "B❌"
-    pathInfoBtn.Text = string.format("📌 المسار: %s | %s %s | نقاط: %d", stateLabel, hasA, hasB, #PathData.Waypoints)
-end
-
-PathStatusUpdater = UpdatePathInfo
-
-local function UpdateSpeedButtons()
-    local preset = SpeedPresets[Config.SpeedPresetIndex] or SpeedPresets[2]
-    if speedPresetBtn then
-        speedPresetBtn.Text = "⚙️ سرعة تتبع المسار: " .. preset.Name
-    end
-    if aiStatusBtn then
-        aiStatusBtn.Text = "📊 حالة الذكاء: " .. AIState.StatusText
-        aiStatusBtn.BackgroundColor3 = AIState.ForcedSlowMode and Color3.fromRGB(185, 115, 25) or Color3.fromRGB(45, 45, 65)
-    end
-end
-
-StatusUpdater = UpdateSpeedButtons
-
-speedPresetBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(95, 55, 175), function()
-    Config.SpeedPresetIndex += 1
-    if Config.SpeedPresetIndex > #SpeedPresets then
-        Config.SpeedPresetIndex = 1
-    end
-    AIState.ForcedSlowMode = false
-    RefreshSpeedProfile()
-end)
-
-aiStatusBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(45, 45, 65), function()
-    AIState.AlertLevel = 0
-    AIState.ForcedSlowMode = false
-    RefreshSpeedProfile()
-end)
-
-pathInfoBtn = AddActionBtn(pTeleport, "", Color3.fromRGB(42, 46, 62), function()
-    UpdatePathInfo()
-end)
-
-RefreshSpeedProfile()
-UpdatePathInfo()
-
-AddActionBtn(pTeleport, "📍 حفظ وبدء تسجيل المسار من (A)", Color3.fromRGB(45, 105, 185), function()
-    SetFeatureEnabled("RecordA", true)
-end)
-
-AddActionBtn(pTeleport, "🏁 حفظ نهاية المسار عند (B)", Color3.fromRGB(45, 135, 185), function()
-    SetFeatureEnabled("RecordA", false)
-end)
-
-AddActionBtn(pTeleport, "↩️ رجوع بنفس المسار (B → A)", Color3.fromRGB(35, 145, 90), function()
-    SetFeatureEnabled("ReturnPath", true)
-end)
-
-AddActionBtn(pTeleport, "➡️ تتبع بنفس المسار (A → B)", Color3.fromRGB(35, 125, 130), function()
-    task.spawn(ForwardAlongSamePath)
-end)
-
-AddActionBtn(pTeleport, "🗑️ حذف المسار المحفوظ", Color3.fromRGB(185, 50, 62), function()
-    DeleteRecordedPath()
-end)
-
--- 7. قائمة الحماية
+-- قائمة الحماية
 AddToggleBtn(pProtect, "ميزة الاختفاء المحلي (Stealth)", Config.StealthEnabled, function(v)
     SetFeatureEnabled("Stealth", v)
 end)
