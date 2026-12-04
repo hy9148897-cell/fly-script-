@@ -4,43 +4,48 @@ local Lighting = game:GetService("Lighting")
 local lp = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
 local cfg = {
-	rec = true, esp = true, spd = 22, curSpd = 16,
-	stepD = 5, maxPts = 90, alertR = 36, radarR = 90,
-	scanT = 0.25, stepT = 0.055, moving = false, cancel = false, sid = 0
+	rec = true, espGuard = true, espCop = true, espCiv = true,
+	spd = 22, curSpd = 16, stepD = 5, maxPts = 90, alertR = 36, radarR = 90,
+	scanT = 0.28, stepT = 0.055, moving = false, cancel = false, sid = 0
 }
-local st = { pts = {}, origin = nil, lastP = nil, lastS = 0, lastM = 0, lastA = 0, hls = {}, dots = {}, near = nil }
+local st = { pts = {}, origin = nil, lastP = nil, lastS = 0, lastM = 0, lastA = 0, hls = {}, dots = {} }
 local ui = {}
 
-local function guiParent()
-	return lp:FindFirstChildOfClass("PlayerGui") or pcall(function() return game:GetService("CoreGui") end) and game:GetService("CoreGui")
-end
+local function guiP() return lp:FindFirstChildOfClass("PlayerGui") or (pcall(function() return game:GetService("CoreGui") end) and game:GetService("CoreGui")) end
 local function rig()
 	local c = lp.Character
-	if not c or not c.Parent then return end
-	local h = c:FindFirstChildOfClass("Humanoid")
-	local r = c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart")
-	if h and h.Health > 0 and r then return c, h, r end
-end
-local function status(t)
-	if ui.lbl and ui.lbl.Parent then
-		ui.lbl.Text = string.format("%s | سرعة:%.0f | قريب:%s | نقاط:%d", t, cfg.curSpd, st.near and string.format("%.0fm", st.near) or "--", #st.pts)
+	if c and c.Parent then
+		local h, r = c:FindFirstChildOfClass("Humanoid"), c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart")
+		if h and h.Health > 0 and r then return c, h, r end
 	end
 end
+local function setLbl(t) if ui.lbl and ui.lbl.Parent then ui.lbl.Text = string.format("%s | سرعة:%.0f | نقاط:%d", t, cfg.curSpd, #st.pts) end end
 local function clearDots()
 	for i = #st.dots, 1, -1 do if st.dots[i] and st.dots[i].Parent then pcall(function() st.dots[i]:Destroy() end) end st.dots[i] = nil end
 end
 local function clearHls()
-	for p, h in pairs(st.hls) do if h then pcall(function() h:Destroy() end) end st.hls[p] = nil end
+	for k, h in pairs(st.hls) do if h then pcall(function() h:Destroy() end) end st.hls[k] = nil end
 end
 
-local function removeRealismAndLag()
+local function classifyRole(plr, model)
+	local tag = ""
+	if plr and plr.Team then tag = string.lower(plr.Team.Name) end
+	local nm = string.lower((plr and plr.Name or "") .. " " .. (model and model.Name or ""))
+	if tag:find("guard") or tag:find("حارس") or nm:find("guard") or nm:find("حارس") then return "guard" end
+	if tag:find("cop") or tag:find("police") or tag:find("swat") or tag:find("شرط") or nm:find("cop") or nm:find("police") or nm:find("شرط") then return "cop" end
+	return "civ"
+end
+
+local function roleStyle(role)
+	if role == "guard" then return cfg.espGuard, Color3.fromRGB(255, 220, 55), Color3.fromRGB(255, 240, 120), "حارس" end
+	if role == "cop" then return cfg.espCop, Color3.fromRGB(255, 55, 55), Color3.fromRGB(255, 120, 120), "شرطي" end
+	return cfg.espCiv, Color3.fromRGB(55, 225, 105), Color3.fromRGB(130, 255, 165), "مدني"
+end
+
+local function cleanMap()
 	pcall(function()
-		Lighting.GlobalShadows = false
-		Lighting.Brightness = 1.5
-		Lighting.FogEnd = 1e6
-		for _, v in ipairs(Lighting:GetChildren()) do
-			if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") then pcall(function() v:Destroy() end) end
-		end
+		Lighting.GlobalShadows, Lighting.Brightness, Lighting.FogEnd = false, 1.5, 1e6
+		for _, v in ipairs(Lighting:GetChildren()) do if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") then pcall(function() v:Destroy() end) end end
 	end)
 	local n = 0
 	for _, v in ipairs(workspace:GetDescendants()) do
@@ -50,77 +55,97 @@ local function removeRealismAndLag()
 			pcall(function() v.Material = Enum.Material.SmoothPlastic end)
 		end
 	end
-	status("تم حذف الواقعية وتخفيف " .. tostring(n) .. " مؤثر")
+	setLbl("تم حذف الواقعية (" .. n .. ")")
 end
 
-local function alertPlayer(name, d)
+local function pushAlert(roleName, who, d)
 	local now = os.clock()
 	if now - st.lastA < 2.2 or not ui.alert then return end
 	st.lastA = now
-	ui.alertSub.Text = string.format("%s قريب على بعد %.0fm", tostring(name), d)
+	ui.alertSub.Text = string.format("⚠️ %s (%s) قريب %.0fm", roleName, tostring(who), d)
 	ui.alert.Visible = true
 	task.delay(1.8, function() if ui.alert and os.clock() - st.lastA >= 1.75 then ui.alert.Visible = false end end)
 end
 
-local function scanESP(root)
+local function addDot(fd, fl, fr, dist, col)
+	if not ui.radar or not ui.radar.Parent or dist > cfg.radarR then return end
+	local rx, rz = fd:Dot(fr) / cfg.radarR, -fd:Dot(fl) / cfg.radarR
+	local m = math.hypot(rx, rz)
+	if m > 0.92 then rx, rz = rx / m * 0.92, rz / m * 0.92 end
+	local dot = Instance.new("Frame")
+	dot.Size, dot.AnchorPoint = UDim2.new(0, 7, 0, 7), Vector2.new(0.5, 0.5)
+	dot.Position, dot.BackgroundColor3, dot.BorderSizePixel, dot.ZIndex = UDim2.new(0.5 + rx * 0.46, 0, 0.5 + rz * 0.46, 0), col, 0, 15
+	dot.Parent = ui.radar
+	Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+	table.insert(st.dots, dot)
+end
+
+local function applyHL(key, target, col, outCol, on)
+	local hl = st.hls[key]
+	if not on or not target or not target.Parent then
+		if hl then pcall(function() hl:Destroy() end) st.hls[key] = nil end
+		return
+	end
+	if not hl or not hl.Parent then
+		pcall(function()
+			local h = Instance.new("Highlight")
+			h.Adornee, h.DepthMode = target, Enum.HighlightDepthMode.AlwaysOnTop
+			h.FillColor, h.OutlineColor = col, outCol
+			h.FillTransparency, h.OutlineTransparency = 0.78, 0.25
+			h.Parent = guiP()
+			st.hls[key] = h
+		end)
+	else
+		pcall(function() h.Adornee, h.FillColor, h.OutlineColor = target, col, outCol end)
+	end
+end
+
+local function scanAll(root)
 	clearDots()
-	if not cfg.esp or not root then st.near = nil return end
-	local mp = root.Position
-	local lk = root.CFrame.LookVector
+	if not root then return end
+	local mp, lk = root.Position, root.CFrame.LookVector
 	local fl = Vector3.new(lk.X, 0, lk.Z)
 	fl = fl.Magnitude > 0.001 and fl.Unit or Vector3.new(0, 0, -1)
 	local fr = Vector3.new(-fl.Z, 0, fl.X)
-	local best
+
 	for _, p in ipairs(Players:GetPlayers()) do
 		if p ~= lp and p.Character then
-			local hl = st.hls[p]
-			if not hl or not hl.Parent then
-				pcall(function()
-					local h = Instance.new("Highlight")
-					h.Adornee = p.Character
-					h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-					h.FillColor = Color3.fromRGB(255, 65, 65)
-					h.OutlineColor = Color3.fromRGB(255, 115, 115)
-					h.FillTransparency = 0.78
-					h.OutlineTransparency = 0.25
-					h.Parent = guiParent()
-					st.hls[p] = h
-				end)
-			end
+			local role = classifyRole(p, p.Character)
+			local on, col, outCol, rName = roleStyle(role)
+			applyHL(p, p.Character, col, outCol, on)
 			local oroot = p.Character:FindFirstChild("HumanoidRootPart") or p.Character:FindFirstChildWhichIsA("BasePart")
-			if oroot then
+			if on and oroot then
 				local delta = oroot.Position - mp
 				local dist = delta.Magnitude
-				if not best or dist < best then best = dist end
-				if dist <= cfg.alertR then alertPlayer(p.DisplayName or p.Name, dist) end
-				if ui.radar and ui.radar.Parent and dist <= cfg.radarR then
-					local fd = Vector3.new(delta.X, 0, delta.Z)
-					local rx, rz = fd:Dot(fr) / cfg.radarR, -fd:Dot(fl) / cfg.radarR
-					local m = math.hypot(rx, rz)
-					if m > 0.92 then rx, rz = rx / m * 0.92, rz / m * 0.92 end
-					local dot = Instance.new("Frame")
-					dot.Size = UDim2.new(0, 7, 0, 7)
-					dot.AnchorPoint = Vector2.new(0.5, 0.5)
-					dot.Position = UDim2.new(0.5 + rx * 0.46, 0, 0.5 + rz * 0.46, 0)
-					dot.BackgroundColor3 = dist <= cfg.alertR and Color3.fromRGB(255, 50, 50) or Color3.fromRGB(255, 130, 130)
-					dot.BorderSizePixel = 0
-					dot.ZIndex = 15
-					dot.Parent = ui.radar
-					Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
-					table.insert(st.dots, dot)
+				if dist <= cfg.alertR then pushAlert(rName, p.DisplayName or p.Name, dist) end
+				addDot(Vector3.new(delta.X, 0, delta.Z), fl, fr, dist, col)
+			end
+		end
+	end
+
+	for _, m in ipairs(workspace:GetDescendants()) do
+		if m:IsA("Model") and m ~= lp.Character and not Players:GetPlayerFromCharacter(m) then
+			local bh = m:FindFirstChildOfClass("Humanoid")
+			local br = bh and bh.Health > 0 and (m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart"))
+			if br then
+				local role = classifyRole(nil, m)
+				local on, col, outCol, rName = roleStyle(role)
+				applyHL(m, m, col, outCol, on)
+				if on then
+					local delta = br.Position - mp
+					local dist = delta.Magnitude
+					if dist <= cfg.alertR then pushAlert(rName, m.Name, dist) end
+					addDot(Vector3.new(delta.X, 0, delta.Z), fl, fr, dist, col)
 				end
 			end
 		end
 	end
-	st.near = best
 end
 
 local function stepSpeed()
 	local _, h, r = rig()
 	if not h then return end
-	if r and r.AssemblyLinearVelocity.Magnitude > 95 then
-		pcall(function() r.AssemblyLinearVelocity = Vector3.zero r.AssemblyAngularVelocity = Vector3.zero end)
-	end
+	if r and r.AssemblyLinearVelocity.Magnitude > 95 then pcall(function() r.AssemblyLinearVelocity, r.AssemblyAngularVelocity = Vector3.zero, Vector3.zero end) end
 	local diff = cfg.spd - cfg.curSpd
 	cfg.curSpd = math.abs(diff) <= 1.2 and cfg.spd or (cfg.curSpd + (diff > 0 and 1.2 or -1.2))
 	pcall(function() h.WalkSpeed = cfg.curSpd end)
@@ -140,20 +165,19 @@ end
 local function stopMove(msg)
 	cfg.cancel, cfg.moving, cfg.sid = true, false, cfg.sid + 1
 	if ui.banner then ui.banner.Visible = false end
-	if ui.moveBtn then ui.moveBtn.Text = "⚡ تنقل تدريجي" ui.moveBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 180) end
-	if msg then status(msg) end
+	if ui.moveBtn then ui.moveBtn.Text, ui.moveBtn.BackgroundColor3 = "⚡ تنقل تدريجي", Color3.fromRGB(45, 95, 180) end
+	if msg then setLbl(msg) end
 end
 
 local function runMove()
 	local _, h, r = rig()
 	if not h or not r then return end
-	if cfg.moving then stopMove("تم إيقاف التنقل") return end
-	if #st.pts < 2 then status("تحرك لتسجيل مسار") return end
+	if cfg.moving then stopMove("توقف التنقل") return end
+	if #st.pts < 2 then setLbl("تحرك لتسجيل مسار") return end
 	cfg.sid = cfg.sid + 1
 	local sid = cfg.sid
 	cfg.moving, cfg.cancel = true, false
-	ui.moveBtn.Text = "⏹️ إيقاف التنقل"
-	ui.moveBtn.BackgroundColor3 = Color3.fromRGB(165, 65, 75)
+	ui.moveBtn.Text, ui.moveBtn.BackgroundColor3 = "⏹️ إيقاف التنقل", Color3.fromRGB(165, 65, 75)
 	ui.banner.Visible = true
 	local total = #st.pts
 	for i = total, 1, -1 do
@@ -179,110 +203,130 @@ local function runMove()
 		pcall(function() er.AssemblyLinearVelocity = Vector3.zero er.CFrame = CFrame.new(st.pts[1] or er.Position) * er.CFrame.Rotation eh:ChangeState(Enum.HumanoidStateType.Running) end)
 		st.pts = { st.pts[1] or er.Position }
 		ui.pct.Text, ui.fill.Size = "100%", UDim2.new(1, 0, 1, 0)
-		status("وصلت للبداية ✅")
+		setLbl("وصلت للبداية ✅")
 	end
 	task.delay(0.5, function() if cfg.sid == sid then stopMove() end end)
 end
 
 local function buildUI()
-	local parent = guiParent()
+	local parent = guiP()
 	if not parent then return end
-	if parent:FindFirstChild("CompactSuiteUI") then pcall(function() parent.CompactSuiteUI:Destroy() end) end
+	if parent:FindFirstChild("RoleESP_MenuUI") then pcall(function() parent.RoleESP_MenuUI:Destroy() end) end
 	local sg = Instance.new("ScreenGui")
-	sg.Name, sg.ResetOnSpawn, sg.Parent = "CompactSuiteUI", false, parent
+	sg.Name, sg.ResetOnSpawn, sg.Parent = "RoleESP_MenuUI", false, parent
 
-	local function corner(o, r) Instance.new("UICorner", o).CornerRadius = UDim.new(0, r) end
-	local function btn(p, txt, col, y, fn)
+	local function rCorner(o, r) Instance.new("UICorner", o).CornerRadius = UDim.new(0, r) end
+	local function mkBtn(p, txt, col, y, fn)
 		local b = Instance.new("TextButton")
-		b.Size, b.Position, b.BackgroundColor3, b.BorderSizePixel = UDim2.new(1, -12, 0, 30), UDim2.new(0, 6, 0, y), col, 0
-		b.Text, b.TextColor3, b.Font, b.TextSize, b.Parent = txt, Color3.fromRGB(255, 255, 255), Enum.Font.GothamBold, 11, p
-		corner(b, 7)
+		b.Size, b.Position, b.BackgroundColor3, b.BorderSizePixel = UDim2.new(1, -12, 0, 28), UDim2.new(0, 6, 0, y), col, 0
+		b.Text, b.TextColor3, b.Font, b.TextSize, b.Parent = txt, Color3.fromRGB(255, 255, 255), Enum.Font.GothamBold, 10.5, p
+		rCorner(b, 7)
 		b.MouseButton1Click:Connect(function() fn(b) end)
 		return b
 	end
 
-	-- زر عام على الشاشة لإخفاء وإظهار القائمة
-	local mainToggle = Instance.new("TextButton")
-	mainToggle.Size, mainToggle.Position, mainToggle.BackgroundColor3, mainToggle.BorderSizePixel = UDim2.new(0, 82, 0, 34), UDim2.new(0.03, 0, 0.05, 0), Color3.fromRGB(32, 36, 54), 0
-	mainToggle.Text, mainToggle.TextColor3, mainToggle.Font, mainToggle.TextSize, mainToggle.Active, mainToggle.Draggable, mainToggle.Parent = "☰ القائمة", Color3.fromRGB(255, 255, 255), Enum.Font.GothamBlack, 12, true, true, sg
-	corner(mainToggle, 9)
+	local toggleMain = Instance.new("TextButton")
+	toggleMain.Size, toggleMain.Position, toggleMain.BackgroundColor3, toggleMain.BorderSizePixel = UDim2.new(0, 82, 0, 34), UDim2.new(0.03, 0, 0.05, 0), Color3.fromRGB(32, 36, 54), 0
+	toggleMain.Text, toggleMain.TextColor3, toggleMain.Font, toggleMain.TextSize, toggleMain.Active, toggleMain.Draggable, toggleMain.Parent = "☰ القائمة", Color3.fromRGB(255, 255, 255), Enum.Font.GothamBlack, 12, true, true, sg
+	rCorner(toggleMain, 9)
 
 	local win = Instance.new("Frame")
-	win.Size, win.Position, win.BackgroundColor3, win.BorderSizePixel = UDim2.new(0, 240, 0, 232), UDim2.new(0.5, -120, 0.24, 0), Color3.fromRGB(18, 20, 30), 0
+	win.Size, win.Position, win.BackgroundColor3, win.BorderSizePixel = UDim2.new(0, 250, 0, 336), UDim2.new(0.5, -125, 0.19, 0), Color3.fromRGB(18, 20, 30), 0
 	win.Active, win.Draggable, win.Parent = true, true, sg
-	corner(win, 11)
-	mainToggle.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
+	rCorner(win, 11)
+	toggleMain.MouseButton1Click:Connect(function() win.Visible = not win.Visible end)
 
-	ui.moveBtn = btn(win, "⚡ تنقل تدريجي", Color3.fromRGB(45, 95, 180), 8, function() task.spawn(runMove) end)
-	btn(win, "⏺️ تسجيل المسار: مفعل", Color3.fromRGB(38, 138, 86), 43, function(b)
+	-- قائمة الكشف الفرعية داخل القائمة الرئيسية
+	local espBox = Instance.new("Frame")
+	espBox.Size, espBox.Position, espBox.BackgroundColor3, espBox.BorderSizePixel, espBox.Parent = UDim2.new(1, -12, 0, 102), UDim2.new(0, 6, 0, 8), Color3.fromRGB(25, 28, 42), 0, win
+	rCorner(espBox, 8)
+	local espHead = Instance.new("TextLabel")
+	espHead.Size, espHead.Position, espHead.BackgroundTransparency = UDim2.new(1, -8, 0, 18), UDim2.new(0, 4, 0, 2), 1
+	espHead.Text, espHead.TextColor3, espHead.Font, espHead.TextSize, espHead.Parent = "📋 قائمة الكشف", Color3.fromRGB(180, 205, 240), Enum.Font.GothamBold, 10.5, espBox
+
+	mkBtn(espBox, "🟨 كشف الحراس (أصفر): مفعل", Color3.fromRGB(165, 130, 20), 20, function(b)
+		cfg.espGuard = not cfg.espGuard
+		b.Text = cfg.espGuard and "🟨 كشف الحراس (أصفر): مفعل" or "🟨 كشف الحراس (أصفر): مطفأ"
+		b.BackgroundColor3 = cfg.espGuard and Color3.fromRGB(165, 130, 20) or Color3.fromRGB(60, 62, 78)
+	end)
+	mkBtn(espBox, "🟥 كشف الشرطة (أحمر): مفعل", Color3.fromRGB(175, 45, 55), 48, function(b)
+		cfg.espCop = not cfg.espCop
+		b.Text = cfg.espCop and "🟥 كشف الشرطة (أحمر): مفعل" or "🟥 كشف الشرطة (أحمر): مطفأ"
+		b.BackgroundColor3 = cfg.espCop and Color3.fromRGB(175, 45, 55) or Color3.fromRGB(60, 62, 78)
+	end)
+	mkBtn(espBox, "🟩 كشف المدنيين (أخضر): مفعل", Color3.fromRGB(35, 145, 75), 76, function(b)
+		cfg.espCiv = not cfg.espCiv
+		b.Text = cfg.espCiv and "🟩 كشف المدنيين (أخضر): مفعل" or "🟩 كشف المدنيين (أخضر): مطفأ"
+		b.BackgroundColor3 = cfg.espCiv and Color3.fromRGB(35, 145, 75) or Color3.fromRGB(60, 62, 78)
+	end)
+
+	ui.moveBtn = mkBtn(win, "⚡ تنقل تدريجي", Color3.fromRGB(45, 95, 180), 116, function() task.spawn(runMove) end)
+	mkBtn(win, "⏺️ تسجيل المسار: مفعل", Color3.fromRGB(38, 138, 86), 148, function(b)
 		cfg.rec = not cfg.rec
 		b.Text = cfg.rec and "⏺️ تسجيل المسار: مفعل" or "⏹️ تسجيل المسار: مطفأ"
 		b.BackgroundColor3 = cfg.rec and Color3.fromRGB(38, 138, 86) or Color3.fromRGB(65, 68, 84)
 	end)
-	btn(win, "🗑️ حذف المسار بالكامل", Color3.fromRGB(145, 55, 65), 78, function()
+	mkBtn(win, "🗑️ حذف المسار", Color3.fromRGB(145, 55, 65), 180, function()
 		stopMove()
 		local _, _, r = rig()
 		st.origin = r and r.Position or nil
 		st.pts = st.origin and { st.origin } or {}
 		st.lastP = st.origin
-		status("تم حذف المسار")
+		setLbl("تم حذف المسار")
 	end)
-	btn(win, "✨ حذف الواقعية وإزالة اللاق", Color3.fromRGB(65, 95, 165), 113, function() removeRealismAndLag() end)
-	btn(win, "🔴 كشف + رادار | سرعة:" .. cfg.spd, Color3.fromRGB(175, 48, 60), 148, function(b)
+	mkBtn(win, "✨ حذف الواقعية وإزالة اللاق", Color3.fromRGB(65, 95, 165), 212, function() cleanMap() end)
+	mkBtn(win, "⚡ سرعة تدريجية: " .. cfg.spd, Color3.fromRGB(48, 88, 165), 244, function(b)
 		cfg.spd = cfg.spd == 22 and 28 or (cfg.spd == 28 and 16 or 22)
-		b.Text = "🔴 كشف + رادار | سرعة:" .. cfg.spd
+		b.Text = "⚡ سرعة تدريجية: " .. cfg.spd
 	end)
 
 	local lbl = Instance.new("TextLabel")
-	lbl.Size, lbl.Position, lbl.BackgroundTransparency = UDim2.new(1, -12, 0, 36), UDim2.new(0, 6, 0, 184), 1
+	lbl.Size, lbl.Position, lbl.BackgroundTransparency = UDim2.new(1, -12, 0, 52), UDim2.new(0, 6, 0, 278), 1
 	lbl.Text, lbl.TextColor3, lbl.Font, lbl.TextSize, lbl.TextWrapped, lbl.Parent = "جاهز ✅", Color3.fromRGB(205, 220, 240), Enum.Font.GothamSemibold, 10.5, true, win
 	ui.lbl = lbl
 
-	-- رادار صغير
 	local radar = Instance.new("Frame")
 	radar.Size, radar.Position, radar.BackgroundColor3, radar.BackgroundTransparency, radar.BorderSizePixel = UDim2.new(0, 96, 0, 96), UDim2.new(0.03, 0, 0.14, 0), Color3.fromRGB(16, 18, 28), 0.15, 0
 	radar.Active, radar.Draggable, radar.ZIndex, radar.Parent = true, true, 12, sg
-	corner(radar, 48)
+	rCorner(radar, 48)
 	local me = Instance.new("Frame")
 	me.Size, me.AnchorPoint, me.Position, me.BackgroundColor3, me.BorderSizePixel, me.ZIndex, me.Parent = UDim2.new(0, 7, 0, 7), Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 0), Color3.fromRGB(95, 215, 255), 0, 16, radar
-	corner(me, 4)
+	rCorner(me, 4)
 	ui.radar = radar
 
-	-- إشعار التنقل
 	local banner = Instance.new("Frame")
-	banner.Size, banner.Position, banner.BackgroundColor3, banner.BorderSizePixel, banner.Visible, banner.ZIndex, banner.Parent = UDim2.new(0, 250, 0, 56), UDim2.new(0.5, -125, 0.06, 0), Color3.fromRGB(16, 18, 28), 0, false, 22, sg
-	corner(banner, 10)
+	banner.Size, banner.Position, banner.BackgroundColor3, banner.BorderSizePixel, banner.Visible, banner.ZIndex, banner.Parent = UDim2.new(0, 250, 0, 54), UDim2.new(0.5, -125, 0.06, 0), Color3.fromRGB(16, 18, 28), 0, false, 22, sg
+	rCorner(banner, 10)
 	local bt = Instance.new("TextLabel")
 	bt.Size, bt.Position, bt.BackgroundTransparency, bt.Text, bt.TextColor3, bt.Font, bt.TextSize, bt.TextXAlignment, bt.ZIndex, bt.Parent = UDim2.new(0.7, -8, 0, 22), UDim2.new(0, 8, 0, 4), 1, "⚡ جاري التنقل", Color3.fromRGB(255, 255, 255), Enum.Font.GothamBlack, 14, Enum.TextXAlignment.Left, 23, banner
 	local bp = Instance.new("TextLabel")
 	bp.Size, bp.Position, bp.BackgroundTransparency, bp.Text, bp.TextColor3, bp.Font, bp.TextSize, bp.TextXAlignment, bp.ZIndex, bp.Parent = UDim2.new(0.3, -8, 0, 22), UDim2.new(0.7, 0, 0, 4), 1, "0%", Color3.fromRGB(110, 235, 165), Enum.Font.GothamBlack, 14, Enum.TextXAlignment.Right, 23, banner
 	local bg = Instance.new("Frame")
 	bg.Size, bg.Position, bg.BackgroundColor3, bg.BorderSizePixel, bg.ZIndex, bg.Parent = UDim2.new(1, -16, 0, 8), UDim2.new(0, 8, 0, 34), Color3.fromRGB(36, 40, 58), 0, 23, banner
-	corner(bg, 4)
+	rCorner(bg, 4)
 	local fill = Instance.new("Frame")
 	fill.Size, fill.BackgroundColor3, fill.BorderSizePixel, fill.ZIndex, fill.Parent = UDim2.new(0, 0, 1, 0), Color3.fromRGB(52, 195, 115), 0, 24, bg
-	corner(fill, 4)
+	rCorner(fill, 4)
 	ui.banner, ui.pct, ui.fill = banner, bp, fill
 
-	-- إشعار اقتراب
 	local alert = Instance.new("Frame")
-	alert.Size, alert.Position, alert.BackgroundColor3, alert.BorderSizePixel, alert.Visible, alert.ZIndex, alert.Parent = UDim2.new(0, 250, 0, 44), UDim2.new(0.5, -125, 0.15, 0), Color3.fromRGB(48, 16, 20), 0, false, 25, sg
-	corner(alert, 10)
+	alert.Size, alert.Position, alert.BackgroundColor3, alert.BorderSizePixel, alert.Visible, alert.ZIndex, alert.Parent = UDim2.new(0, 250, 0, 42), UDim2.new(0.5, -125, 0.14, 0), Color3.fromRGB(38, 18, 22), 0, false, 25, sg
+	rCorner(alert, 10)
 	local asub = Instance.new("TextLabel")
-	asub.Size, asub.Position, asub.BackgroundTransparency, asub.Text, asub.TextColor3, asub.Font, asub.TextSize, asub.TextWrapped, asub.ZIndex, asub.Parent = UDim2.new(1, -12, 1, -8), UDim2.new(0, 6, 0, 4), 1, "", Color3.fromRGB(255, 205, 205), Enum.Font.GothamBold, 11.5, true, 26, alert
+	asub.Size, asub.Position, asub.BackgroundTransparency, asub.Text, asub.TextColor3, asub.Font, asub.TextSize, asub.TextWrapped, asub.ZIndex, asub.Parent = UDim2.new(1, -12, 1, -6), UDim2.new(0, 6, 0, 3), 1, "", Color3.fromRGB(255, 225, 210), Enum.Font.GothamBold, 11, true, 26, alert
 	ui.alert, ui.alertSub = alert, asub
 end
 
 Players.PlayerRemoving:Connect(function(p) if st.hls[p] then pcall(function() st.hls[p]:Destroy() end) st.hls[p] = nil end end)
-lp.CharacterAdded:Connect(function() stopMove() st.origin, st.pts, st.lastP = nil, {}, nil end)
+lp.CharacterAdded:Connect(function() stopMove() clearHls() st.origin, st.pts, st.lastP = nil, {}, nil end)
 
 pcall(buildUI)
-status("جاهز ✅")
+setLbl("جاهز ✅")
 
 RunService.Heartbeat:Connect(function()
 	local _, _, r = rig()
 	if r then recordPt(r) end
 	local now = os.clock()
 	if now - st.lastM >= cfg.stepT then st.lastM = now pcall(stepSpeed) end
-	if now - st.lastS >= cfg.scanT then st.lastS = now pcall(function() scanESP(r) end) end
+	if now - st.lastS >= cfg.scanT then st.lastS = now pcall(function() scanAll(r) end) end
 end)
