@@ -9,9 +9,9 @@ if not lp then
 end
 
 local Modes = {
-	{ name = "نطاق: ضعيف (بلا لاق)", range = 60,  interval = 0.45, deep = false, loadN = 0 },
-	{ name = "نطاق: متوسط (لاق خفيف)", range = 220, interval = 0.18, deep = true,  loadN = 80 },
-	{ name = "نطاق: قوي (لاق قوي)",  range = 850, interval = 0.04, deep = true,  loadN = 900 }
+	{ name = "نطاق: ضعيف (بلا لاق)",  range = 100,  interval = 0.35, loadN = 0 },
+	{ name = "نطاق: متوسط (لاق خفيف)", range = 350,  interval = 0.14, loadN = 90 },
+	{ name = "نطاق: قوي (لاق قوي)",   range = 1200, interval = 0.04, loadN = 850 }
 }
 
 local cfg = {
@@ -23,7 +23,7 @@ local cfg = {
 	spd = 22,
 	curSpd = 16,
 	stepD = 5,
-	maxPts = 80,
+	maxPts = 85,
 	stepT = 0.06,
 	moving = false,
 	cancel = false,
@@ -35,8 +35,9 @@ local cfg = {
 
 local st = {
 	pts = {},
-	hls = {},
-	dots = {},
+	highlights = {},   -- كل نسخة/كيان له Highlight خاص به
+	radarDots = {},    -- كل نسخة/كيان له نقطة رادار خاصة به
+	totalShown = 0,
 	gui = nil,
 	win = nil,
 	lbl = nil,
@@ -49,21 +50,8 @@ local st = {
 	radar = nil
 }
 
-local function getRoot()
-	local c = lp.Character
-	if not c or not c.Parent then return nil end
-	local h = c:FindFirstChildOfClass("Humanoid")
-	if h and h.Health <= 0 then return nil end
-	return c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head") or c:FindFirstChildWhichIsA("BasePart")
-end
-
-local function setStatus(t)
-	if st.lbl and st.lbl.Parent then
-		st.lbl.Text = t .. " | سرعة:" .. math.floor(cfg.curSpd) .. " | نقاط:" .. #st.pts
-	end
-end
-
 local function getPlayerGui()
+	if not lp then return nil end
 	local pg = lp:FindFirstChildOfClass("PlayerGui")
 	if pg then return pg end
 	local ok, waited = pcall(function()
@@ -72,160 +60,278 @@ local function getPlayerGui()
 	return ok and waited or nil
 end
 
-local function classifyRole(plr, mdl)
-	local teamName = (plr and plr.Team and plr.Team.Name) or ""
-	local pName = (plr and plr.Name) or ""
-	local mName = (mdl and mdl.Name) or ""
-	local txt = string.lower(teamName .. " " .. pName .. " " .. mName)
-	if string.find(txt, "guard") or string.find(txt, "حارس") or string.find(txt, "sec") then
-		return "g"
+local function findAnchor(model)
+	if not model or not model.Parent then return nil end
+	local hrp = model:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then return hrp end
+	if model.PrimaryPart and model.PrimaryPart:IsA("BasePart") then return model.PrimaryPart end
+	local head = model:FindFirstChild("Head")
+	if head and head:IsA("BasePart") then return head end
+	local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
+	if torso and torso:IsA("BasePart") then return torso end
+	return model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function getMyRoot()
+	local c = lp and lp.Character
+	if not c or not c.Parent then return nil end
+	local h = c:FindFirstChildOfClass("Humanoid")
+	if h and h.Health <= 0 then return nil end
+	return findAnchor(c)
+end
+
+local function setStatus(txt)
+	if st.lbl and st.lbl.Parent then
+		st.lbl.Text = tostring(txt) .. " | الكل:" .. tostring(st.totalShown) .. " | سرعة:" .. math.floor(cfg.curSpd) .. " | نقاط:" .. #st.pts
 	end
-	if string.find(txt, "cop") or string.find(txt, "police") or string.find(txt, "swat") or string.find(txt, "شرط") then
-		return "p"
+end
+
+local function clearAllHighlights()
+	for i = #st.highlights, 1, -1 do
+		local h = st.highlights[i]
+		if h and h.Parent then pcall(function() h:Destroy() end) end
+		st.highlights[i] = nil
 	end
+end
+
+local function clearAllRadarDots()
+	for i = #st.radarDots, 1, -1 do
+		local d = st.radarDots[i]
+		if d and d.Parent then pcall(function() d:Destroy() end) end
+		st.radarDots[i] = nil
+	end
+end
+
+-- فحص كل النماذج/النسخ التي تمثل شخصية أو كيان بشري/روبوت بدون حذف أي نسخة
+local function isAnyCharacterCopy(obj)
+	if not obj or not obj:IsA("Model") or not obj.Parent then return false end
+	if lp and lp.Character and (obj == lp.Character or obj:IsDescendantOf(lp.Character)) then
+		return false
+	end
+
+	local hum = obj:FindFirstChildOfClass("Humanoid")
+	if hum then
+		return findAnchor(obj) ~= nil
+	end
+
+	local n = string.lower(obj.Name)
+	if string.find(n, "guard") or string.find(n, "cop") or string.find(n, "police")
+		or string.find(n, "swat") or string.find(n, "npc") or string.find(n, "bot")
+		or string.find(n, "civ") or string.find(n, "citizen") or string.find(n, "حارس")
+		or string.find(n, "شرط") or string.find(n, "مدن") or string.find(n, "dummy") then
+		return findAnchor(obj) ~= nil
+	end
+
+	return false
+end
+
+-- ذكاء اصطناعي كامل لتحديد الدور (حارس أصفر / شرطي أحمر / مدني أخضر)
+local function aiFullClassify(plr, model)
+	local guardScore, copScore, civScore = 0, 0, 0
+	local tokens = {}
+
+	if plr then
+		if plr.Team and plr.Team.Name then table.insert(tokens, plr.Team.Name) end
+		if plr.Name then table.insert(tokens, plr.Name) end
+		if plr.DisplayName then table.insert(tokens, plr.DisplayName) end
+	end
+
+	if model then
+		table.insert(tokens, model.Name)
+		local p, hops = model.Parent, 0
+		while p and p ~= workspace and hops < 6 do
+			table.insert(tokens, p.Name)
+			p = p.Parent
+			hops = hops + 1
+		end
+		for _, ch in ipairs(model:GetChildren()) do
+			if ch:IsA("StringValue") then
+				table.insert(tokens, ch.Name .. " " .. ch.Value)
+			elseif ch:IsA("Tool") then
+				table.insert(tokens, "tool:" .. ch.Name)
+			end
+		end
+		local okAttr, attrs = pcall(function() return model:GetAttributes() end)
+		if okAttr and type(attrs) == "table" then
+			for k, v in pairs(attrs) do
+				if type(v) == "string" then
+					table.insert(tokens, tostring(k) .. " " .. v)
+				end
+			end
+		end
+	end
+
+	local text = string.lower(table.concat(tokens, " "))
+
+	if string.find(text, "guard") or string.find(text, "bodyguard") or string.find(text, "bouncer") then
+		guardScore = guardScore + 5
+	end
+	if string.find(text, "sec") or string.find(text, "حارس") or string.find(text, "حراس") or string.find(text, "امن") or string.find(text, "أمن") then
+		guardScore = guardScore + 4
+	end
+
+	if string.find(text, "police") or string.find(text, "swat") or string.find(text, "sheriff") then
+		copScore = copScore + 5
+	end
+	if string.find(text, "cop") or string.find(text, "officer") or string.find(text, "شرط") or string.find(text, "دور") then
+		copScore = copScore + 4
+	end
+
+	if string.find(text, "civ") or string.find(text, "citizen") or string.find(text, "hostage") or string.find(text, "مدن") or string.find(text, "رهين") then
+		civScore = civScore + 4
+	end
+
+	if guardScore > copScore and guardScore >= 4 then return "g" end
+	if copScore > guardScore and copScore >= 4 then return "p" end
+	if civScore >= 4 then return "v" end
+	if guardScore > 0 and guardScore >= copScore then return "g" end
+	if copScore > 0 and copScore > guardScore then return "p" end
 	return "v"
 end
 
-local function roleStyle(r)
-	if r == "g" then return cfg.g, Color3.fromRGB(255, 220, 55), "حارس" end
-	if r == "p" then return cfg.p, Color3.fromRGB(255, 55, 55), "شرطي" end
+local function roleVisuals(role)
+	if role == "g" then return cfg.g, Color3.fromRGB(255, 220, 55), "حارس" end
+	if role == "p" then return cfg.p, Color3.fromRGB(255, 55, 55), "شرطي" end
 	return cfg.v, Color3.fromRGB(55, 225, 105), "مدني"
 end
 
-local function setHighlight(key, mdl, col, active)
-	local h = st.hls[key]
-	if not active or not mdl or not mdl.Parent then
-		if h then
-			pcall(function() h:Destroy() end)
-			st.hls[key] = nil
-		end
-		return
-	end
-	if not h or not h.Parent then
-		pcall(function()
-			local nh = Instance.new("Highlight")
-			nh.Adornee = mdl
-			nh.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-			nh.FillColor = col
-			nh.OutlineColor = col
-			nh.FillTransparency = 0.78
-			nh.OutlineTransparency = 0.25
-			nh.Parent = st.gui
-			st.hls[key] = nh
-		end)
-	else
-		pcall(function()
-			h.Adornee = mdl
-			h.FillColor = col
-			h.OutlineColor = col
-		end)
-	end
+local function createSingleCopyHL(model, color)
+	if not st.gui or not st.gui.Parent or not model or not model.Parent then return end
+	pcall(function()
+		local h = Instance.new("Highlight")
+		h.Adornee = model
+		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		h.FillColor = color
+		h.OutlineColor = color
+		h.FillTransparency = 0.78
+		h.OutlineTransparency = 0.25
+		h.Parent = st.gui
+		table.insert(st.highlights, h)
+	end)
 end
 
-local function showAlert(rName, who, dist, behind)
+local function createSingleCopyDot(fd, fl, fr, dist, color, behind)
+	if not st.radar or not st.radar.Parent or dist > 450 then return end
+	local rx = fd:Dot(fr) / 450
+	local rz = -fd:Dot(fl) / 450
+	local mag = math.hypot(rx, rz)
+	if mag > 0.92 then
+		rx = (rx / mag) * 0.92
+		rz = (rz / mag) * 0.92
+	end
+	pcall(function()
+		local dot = Instance.new("Frame")
+		dot.Size = UDim2.new(0, behind and 8 or 7, 0, behind and 8 or 7)
+		dot.AnchorPoint = Vector2.new(0.5, 0.5)
+		dot.Position = UDim2.new(0.5 + rx * 0.45, 0, 0.5 + rz * 0.45, 0)
+		dot.BackgroundColor3 = color
+		dot.BorderSizePixel = 0
+		dot.ZIndex = 15
+		dot.Parent = st.radar
+		table.insert(st.radarDots, dot)
+	end)
+end
+
+local function triggerAlert(roleName, whoName, dist, behind)
 	local now = os.clock()
-	if (now - cfg.lastA) < 2 or not st.alert then return end
+	if (now - cfg.lastA) < 2.0 or not st.alert or not st.alertTxt then return end
 	cfg.lastA = now
-	st.alertTxt.Text = "تنبيه: " .. rName .. " (" .. who .. ") " .. (behind and "وراك" or "قريب") .. " " .. math.floor(dist) .. "m"
+	st.alertTxt.Text = "تنبيه: " .. roleName .. " (" .. tostring(whoName) .. ") " .. (behind and "وراك" or "قريب") .. " " .. math.floor(dist) .. "m"
 	st.alert.Visible = true
-	task.delay(1.7, function()
-		if st.alert and (os.clock() - cfg.lastA) >= 1.65 then
+	task.delay(1.75, function()
+		if st.alert and (os.clock() - cfg.lastA) >= 1.7 then
 			st.alert.Visible = false
 		end
 	end)
 end
 
-local function scanAI(r)
-	for i = #st.dots, 1, -1 do
-		if st.dots[i] and st.dots[i].Parent then
-			pcall(function() st.dots[i]:Destroy() end)
-		end
-		st.dots[i] = nil
+-- فحص وإظهار كل الشخصيات وكل النسخ المرصودة بدون استثناء
+local function scanAllCopiesAI(myRoot)
+	clearAllHighlights()
+	clearAllRadarDots()
+
+	local mode = Modes[cfg.mIdx] or Modes[1]
+	if not myRoot then
+		st.totalShown = 0
+		return
 	end
 
-	local md = Modes[cfg.mIdx] or Modes[1]
-	if not r then return end
-
-	if md.loadN > 0 then
+	if mode.loadN > 0 then
 		local acc = 0
-		for i = 1, md.loadN do
+		for i = 1, mode.loadN do
 			acc = acc + math.sin(i)
 		end
 		if acc == 1e9 then warn(acc) end
 	end
 
 	local cam = workspace.CurrentCamera
-	local lk = (cam and cam.CFrame.LookVector) or r.CFrame.LookVector
+	local lk = (cam and cam.CFrame.LookVector) or myRoot.CFrame.LookVector
 	local fl = Vector3.new(lk.X, 0, lk.Z)
 	if fl.Magnitude > 0.001 then fl = fl.Unit else fl = Vector3.new(0, 0, -1) end
 	local fr = Vector3.new(-fl.Z, 0, fl.X)
-	local mp = r.Position
-	local seen = {}
+	local mp = myRoot.Position
 
-	local function evalTarget(key, plr, mdl)
-		local rr = mdl and (mdl:FindFirstChild("HumanoidRootPart") or mdl:FindFirstChild("Head") or mdl:FindFirstChildWhichIsA("BasePart"))
-		local on, col, rName = roleStyle(classifyRole(plr, mdl))
-		local d = rr and (rr.Position - mp).Magnitude or math.huge
-		local active = on and rr and (d <= md.range)
-		setHighlight(key, mdl, col, active)
-		if active then
-			local delta = rr.Position - mp
+	local candidates = {}
+
+	-- 1) كل اللاعبين وشخصياتهم
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp and p.Character then
+			table.insert(candidates, { plr = p, mdl = p.Character })
+		end
+	end
+
+	-- 2) كل النماذج والنسخ الموجودة في workspace (بما فيهم المكررين والروبوتات والحراس والمدنيين)
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if isAnyCharacterCopy(obj) then
+			table.insert(candidates, { plr = nil, mdl = obj })
+		end
+	end
+
+	local shown = 0
+	for i = 1, #candidates do
+		local item = candidates[i]
+		local mdl = item.mdl
+		local plr = item.plr
+		local anchor = findAnchor(mdl)
+		local role = aiFullClassify(plr, mdl)
+		local enabled, color, roleLabel = roleVisuals(role)
+		local dist = anchor and (anchor.Position - mp).Magnitude or math.huge
+
+		if enabled and anchor and (dist <= mode.range) then
+			shown = shown + 1
+			createSingleCopyHL(mdl, color)
+
+			local delta = anchor.Position - mp
 			local fd = Vector3.new(delta.X, 0, delta.Z)
 			local ufd = (fd.Magnitude > 0.001) and fd.Unit or Vector3.new(0, 0, -1)
 			local behind = ufd:Dot(fl) < -0.15
-			if d <= 45 then
-				showAlert(rName, (plr and plr.Name) or mdl.Name, d, behind)
+
+			if dist <= 50 then
+				triggerAlert(roleLabel, (plr and (plr.DisplayName or plr.Name)) or mdl.Name, dist, behind)
 			end
-			if st.radar and st.radar.Parent and d <= 320 then
-				local rx = fd:Dot(fr) / 320
-				local rz = -fd:Dot(fl) / 320
-				local mag = math.hypot(rx, rz)
-				if mag > 0.92 then
-					rx = (rx / mag) * 0.92
-					rz = (rz / mag) * 0.92
-				end
-				local dot = Instance.new("Frame")
-				dot.Size = UDim2.new(0, behind and 8 or 7, 0, behind and 8 or 7)
-				dot.AnchorPoint = Vector2.new(0.5, 0.5)
-				dot.Position = UDim2.new(0.5 + rx * 0.45, 0, 0.5 + rz * 0.45, 0)
-				dot.BackgroundColor3 = col
-				dot.BorderSizePixel = 0
-				dot.ZIndex = 15
-				dot.Parent = st.radar
-				table.insert(st.dots, dot)
-			end
+			createSingleCopyDot(fd, fl, fr, dist, color, behind)
 		end
 	end
 
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= lp and p.Character then
-			seen[p.Character] = true
-			evalTarget(p, p, p.Character)
-		end
-	end
-
-	local pool = md.deep and workspace:GetDescendants() or workspace:GetChildren()
-	for _, m in ipairs(pool) do
-		if m:IsA("Model") and not seen[m] and m ~= lp.Character and m:FindFirstChildOfClass("Humanoid") then
-			seen[m] = true
-			evalTarget(m, nil, m)
-		end
+	st.totalShown = shown
+	if not cfg.moving then
+		setStatus("رصد الكل")
 	end
 end
 
-local function stepSpeed()
-	local c = lp.Character
+local function stepGradualSpeed()
+	local c = lp and lp.Character
 	local h = c and c:FindFirstChildOfClass("Humanoid")
-	local r = getRoot()
+	local r = getMyRoot()
 	if not h then return end
 	if r and r.AssemblyLinearVelocity.Magnitude > 95 then
 		pcall(function() r.AssemblyLinearVelocity = Vector3.zero end)
 	end
-	local df = cfg.spd - cfg.curSpd
-	if math.abs(df) <= 1.2 then
+	local diff = cfg.spd - cfg.curSpd
+	if math.abs(diff) <= 1.2 then
 		cfg.curSpd = cfg.spd
 	else
-		cfg.curSpd = cfg.curSpd + (df > 0 and 1.2 or -1.2)
+		cfg.curSpd = cfg.curSpd + (diff > 0 and 1.2 or -1.2)
 	end
 	pcall(function() h.WalkSpeed = cfg.curSpd end)
 end
@@ -241,8 +347,8 @@ local function stopMove()
 	end
 end
 
-local function runMove()
-	local r = getRoot()
+local function runGradualMove()
+	local r = getMyRoot()
 	if not r then return end
 	if cfg.moving then
 		stopMove()
@@ -253,6 +359,7 @@ local function runMove()
 		setStatus("تحرك لتسجيل مسار")
 		return
 	end
+
 	cfg.sid = cfg.sid + 1
 	local sid = cfg.sid
 	cfg.moving = true
@@ -264,14 +371,14 @@ local function runMove()
 	local tot = #st.pts
 	for i = tot, 1, -1 do
 		if cfg.cancel or cfg.sid ~= sid then break end
-		local cr = getRoot()
+		local cr = getMyRoot()
 		if not cr then break end
 		local tgt = st.pts[i]
 		local stp = cr.Position
 		local steps = math.clamp(math.ceil((tgt - stp).Magnitude / 4), 1, 16)
 		for k = 1, steps do
 			if cfg.cancel or cfg.sid ~= sid then break end
-			local sr = getRoot()
+			local sr = getMyRoot()
 			if not sr then break end
 			local t = k / steps
 			pcall(function()
@@ -288,7 +395,7 @@ local function runMove()
 		end
 	end
 
-	local er = getRoot()
+	local er = getMyRoot()
 	if er and not cfg.cancel and cfg.sid == sid then
 		pcall(function()
 			er.AssemblyLinearVelocity = Vector3.zero
@@ -305,27 +412,59 @@ local function runMove()
 	end)
 end
 
-local function cleanMap()
+local function removeRealismAndJunk()
+	local removed = 0
 	pcall(function()
 		Lighting.GlobalShadows = false
 		Lighting.FogEnd = 1e6
 		for _, v in ipairs(Lighting:GetChildren()) do
-			if v:IsA("PostEffect") or v:IsA("Atmosphere") then
-				pcall(function() v:Destroy() end)
+			if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") or v:IsA("Clouds") then
+				pcall(function() v:Destroy() removed = removed + 1 end)
 			end
 		end
 	end)
-	setStatus("تم حذف الواقعية")
+	pcall(function()
+		local terr = workspace:FindFirstChildOfClass("Terrain")
+		if terr then terr.Decoration = false end
+	end)
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		local isMine = lp and lp.Character and (obj == lp.Character or obj:IsDescendantOf(lp.Character))
+		local isOurUI = st.gui and (obj == st.gui or obj:IsDescendantOf(st.gui))
+		if not isMine and not isOurUI then
+			local cls = obj.ClassName
+			local nm = string.lower(obj.Name)
+			if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
+				or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles")
+				or obj:IsA("Explosion") or obj:IsA("Decal") or obj:IsA("Texture")
+				or cls == "SurfaceAppearance" or cls == "Highlight" then
+				pcall(function() obj:Destroy() removed = removed + 1 end)
+			elseif string.find(nm, "grass") or string.find(nm, "weed") or string.find(nm, "bush")
+				or string.find(nm, "foliage") or string.find(nm, "عشب") or string.find(nm, "حشيش") then
+				pcall(function() obj:Destroy() removed = removed + 1 end)
+			elseif obj:IsA("BasePart") and not obj.Parent:FindFirstChildOfClass("Humanoid") then
+				if obj.Material == Enum.Material.Glass or obj.Material == Enum.Material.Neon then
+					pcall(function()
+						obj.Material = Enum.Material.SmoothPlastic
+						obj.CastShadow = false
+						removed = removed + 1
+					end)
+				elseif obj.Transparency >= 0.96 and not obj.CanCollide then
+					pcall(function() obj:Destroy() removed = removed + 1 end)
+				end
+			end
+		end
+	end
+	setStatus("شال الواقعية والعشب (" .. tostring(removed) .. ")")
 end
 
 local function buildUI()
 	local pg = getPlayerGui()
 	if not pg then return end
-	local old = pg:FindFirstChild("UniversalCompatUI")
+	local old = pg:FindFirstChild("FullAI_EveryCopyUI")
 	if old then pcall(function() old:Destroy() end) end
 
 	local sg = Instance.new("ScreenGui")
-	sg.Name = "UniversalCompatUI"
+	sg.Name = "FullAI_EveryCopyUI"
 	sg.ResetOnSpawn = false
 	sg.Parent = pg
 	st.gui = sg
@@ -357,8 +496,8 @@ local function buildUI()
 	tog.Parent = sg
 
 	local win = Instance.new("Frame")
-	win.Size = UDim2.new(0, 226, 0, 326)
-	win.Position = UDim2.new(0.5, -113, 0.18, 0)
+	win.Size = UDim2.new(0, 228, 0, 326)
+	win.Position = UDim2.new(0.5, -114, 0.18, 0)
 	win.BackgroundColor3 = Color3.fromRGB(18, 20, 30)
 	win.BorderSizePixel = 0
 	win.Parent = sg
@@ -391,7 +530,7 @@ local function buildUI()
 	end)
 
 	st.moveBtn = mkBtn(win, "تنقل تدريجي", Color3.fromRGB(45, 95, 180), 124, function()
-		task.spawn(runMove)
+		task.spawn(runGradualMove)
 	end)
 
 	mkBtn(win, "تسجيل المسار: مفعل", Color3.fromRGB(38, 138, 86), 153, function(b)
@@ -401,12 +540,14 @@ local function buildUI()
 
 	mkBtn(win, "حذف المسار", Color3.fromRGB(145, 55, 65), 182, function()
 		stopMove()
-		local r = getRoot()
+		local r = getMyRoot()
 		st.pts = r and { r.Position } or {}
 		setStatus("تم حذف المسار")
 	end)
 
-	mkBtn(win, "حذف الواقعية", Color3.fromRGB(65, 95, 165), 211, cleanMap)
+	mkBtn(win, "حذف الواقعية والعشب واللاق", Color3.fromRGB(65, 95, 165), 211, function()
+		task.spawn(removeRealismAndJunk)
+	end)
 
 	mkBtn(win, "سرعة: " .. cfg.spd, Color3.fromRGB(48, 88, 165), 240, function(b)
 		cfg.spd = (cfg.spd == 22) and 28 or ((cfg.spd == 28) and 16 or 22)
@@ -516,7 +657,7 @@ task.spawn(function()
 end)
 
 RunService.Heartbeat:Connect(function()
-	local r = getRoot()
+	local r = getMyRoot()
 	if r and cfg.rec and not cfg.moving then
 		local last = st.pts[#st.pts]
 		if not last or (r.Position - last).Magnitude >= cfg.stepD then
@@ -529,11 +670,11 @@ RunService.Heartbeat:Connect(function()
 	local now = os.clock()
 	if (now - cfg.lastM) >= cfg.stepT then
 		cfg.lastM = now
-		pcall(stepSpeed)
+		pcall(stepGradualSpeed)
 	end
 	local md = Modes[cfg.mIdx] or Modes[1]
 	if (now - cfg.lastS) >= md.interval then
 		cfg.lastS = now
-		pcall(function() scanAI(r) end)
+		pcall(function() scanAllCopiesAI(r) end)
 	end
 end)
