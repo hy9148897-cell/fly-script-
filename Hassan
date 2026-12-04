@@ -1,64 +1,62 @@
 -- ============================================================================
--- [[ MERGED: SOFT RED ESP + MINI RADAR + PROXIMITY ALERT + SMART AI MOVE ]]
--- Zero-lag scheduled execution:
---   * Soft red semi-transparent Highlight on players
---   * Compact mini radar showing relative nearby positions
---   * Instant proximity alert banner when a player gets close
---   * Smart AI Move: gradual backtrack toward priority origin, purges
---     visited points, clears loops/clutter, "⚡ جاري التنقل" % banner
+-- [[ UNIVERSAL COMPATIBLE SUITE - GRADUAL MOVE + SPEED + RED ESP & RADAR ]]
+-- Designed for maximum executor compatibility, zero crashes, and low lag.
 -- ============================================================================
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local CoreGui = game:GetService("CoreGui")
 
-local LocalPlayer = Players.LocalPlayer
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
 local Config = {
-    -- جدولة خفيفة للحفاظ على الفريمات
-    ScanIntervalSec      = 0.25,
-    MoveStepIntervalSec  = 0.055,
-    RecordStepDist       = 4.5,
-    MaxTrailPoints       = 120,
-    MinMergeDist         = 2.8,
-    ShortcutRadius       = 15.0,
+    ScanIntervalSec     = 0.25,
+    SpeedStepInterval   = 0.055,
+    MoveStepInterval    = 0.055,
+    RecordStepDist      = 4.5,
+    MaxTrailPoints      = 120,
+    ShortcutRadius      = 15.0,
+    MoveStepDist        = 4.2,
 
-    -- الكشف الأحمر الشفاف + الرادار + إشعار الاقتراب
-    DetectEnabled        = true,
-    AlertRadius          = 36.0,
-    RadarRadius          = 90.0,
-    AlertCooldownSec     = 2.2,
-    RedFillColor         = Color3.fromRGB(255, 65, 65),
-    RedOutlineColor      = Color3.fromRGB(255, 115, 115),
-    FillTransparency     = 0.78,
-    OutlineTransparency  = 0.25,
+    -- السرعة التدريجية
+    SpeedEnabled        = true,
+    TargetSpeed         = 22,
+    RampStep            = 1.2,
+    MinSpeed            = 12,
+    MaxSpeed            = 36,
 
-    -- إعدادات التنقل والحماية
-    MoveStepDist         = 4.2,
-    FlingVelLimit        = 95
+    -- الكشف الأحمر + الرادار + التنبيه
+    DetectEnabled       = true,
+    AlertRadius         = 36.0,
+    RadarRadius         = 90.0,
+    AlertCooldown       = 2.2,
+    RedFillColor        = Color3.fromRGB(255, 65, 65),
+    RedOutlineColor     = Color3.fromRGB(255, 115, 115),
+    FillTransparency    = 0.78,
+    OutlineTransparency = 0.25
 }
 
 local State = {
-    -- بيانات الكشف والرادار
     highlights      = {},
     radarDots       = {},
     lastScanClk     = 0,
+    lastSpeedClk    = 0,
     lastAlertClk    = 0,
+    currentSpeed    = 16,
     closestDist     = nil,
-
-    -- بيانات المسار والتنقل
     originPos       = nil,
     trailPoints     = {},
     lastRecordedPos = nil,
     isMoving        = false,
     cancelMove      = false,
     moveSession     = 0,
-    statusText      = "جاهز — الكشف والرادار والتنقل شغالين"
+    statusText      = "شغال ✅ — جاهز"
 }
 
 local UI = {
-    detectBtn   = nil,
+    gui         = nil,
     moveBtn     = nil,
+    speedBtn    = nil,
+    detectBtn   = nil,
     statusLbl   = nil,
     radarFrame  = nil,
     alertBanner = nil,
@@ -70,12 +68,30 @@ local UI = {
     moveSub     = nil
 }
 
+local function getParentGui()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        return pg
+    end
+    local ok, cg = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if ok and cg then
+        return cg
+    end
+    return nil
+end
+
 local function getRig()
     local char = LocalPlayer.Character
-    if not char or not char.Parent then return nil, nil, nil end
+    if not char or not char.Parent then
+        return nil, nil, nil
+    end
     local hum = char:FindFirstChildOfClass("Humanoid")
     local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
-    if not hum or hum.Health <= 0 or not root then return nil, nil, nil end
+    if not hum or hum.Health <= 0 or not root then
+        return nil, nil, nil
+    end
     return char, hum, root
 end
 
@@ -95,8 +111,10 @@ local function updateStatus(msg)
     if UI.statusLbl and UI.statusLbl.Parent then
         local nearTxt = State.closestDist and string.format("%.0fm", State.closestDist) or "--"
         UI.statusLbl.Text = string.format(
-            "%s | أقرب: %s | نقاط: %d",
+            "%s | سرعة: %.0f/%d | قريب: %s | نقاط: %d",
             State.statusText,
+            State.currentSpeed,
+            Config.TargetSpeed,
             nearTxt,
             #State.trailPoints
         )
@@ -118,12 +136,13 @@ local function clearAllHighlights()
 end
 
 local function clearRadarDots()
-    for _, dot in ipairs(State.radarDots) do
+    for i = #State.radarDots, 1, -1 do
+        local dot = State.radarDots[i]
         if dot and dot.Parent then
             pcall(function() dot:Destroy() end)
         end
+        State.radarDots[i] = nil
     end
-    table.clear(State.radarDots)
 end
 
 local function ensureRedHighlight(plr)
@@ -139,28 +158,36 @@ local function ensureRedHighlight(plr)
 
     local hl = State.highlights[plr]
     if not hl or not hl.Parent then
-        hl = Instance.new("Highlight")
-        hl.Name = "MergedSoftRedESP"
-        hl.Adornee = char
-        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        hl.FillColor = Config.RedFillColor
-        hl.OutlineColor = Config.RedOutlineColor
-        hl.FillTransparency = Config.FillTransparency
-        hl.OutlineTransparency = Config.OutlineTransparency
-        hl.Parent = CoreGui
-        State.highlights[plr] = hl
+        local ok, created = pcall(function()
+            local h = Instance.new("Highlight")
+            h.Name = "CompatSoftRedESP"
+            h.Adornee = char
+            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            h.FillColor = Config.RedFillColor
+            h.OutlineColor = Config.RedOutlineColor
+            h.FillTransparency = Config.FillTransparency
+            h.OutlineTransparency = Config.OutlineTransparency
+            local parentTarget = getParentGui()
+            h.Parent = parentTarget
+            return h
+        end)
+        if ok and created then
+            State.highlights[plr] = created
+        end
     else
-        hl.Adornee = char
-        hl.FillColor = Config.RedFillColor
-        hl.OutlineColor = Config.RedOutlineColor
-        hl.FillTransparency = Config.FillTransparency
-        hl.OutlineTransparency = Config.OutlineTransparency
+        pcall(function()
+            hl.Adornee = char
+            hl.FillColor = Config.RedFillColor
+            hl.OutlineColor = Config.RedOutlineColor
+            hl.FillTransparency = Config.FillTransparency
+            hl.OutlineTransparency = Config.OutlineTransparency
+        end)
     end
 end
 
 local function triggerProximityAlert(plrName, dist)
     local now = os.clock()
-    if (now - State.lastAlertClk) < Config.AlertCooldownSec then
+    if (now - State.lastAlertClk) < Config.AlertCooldown then
         return
     end
     State.lastAlertClk = now
@@ -182,25 +209,31 @@ local function triggerProximityAlert(plrName, dist)
     end
 end
 
-local function setMoveBanner(visible, pct, subText)
-    if not UI.moveBanner or not UI.moveBanner.Parent then return end
-    local clean = math.clamp(math.floor((pct or 0) + 0.5), 0, 100)
-    UI.moveBanner.Visible = visible
-    if UI.movePct then UI.movePct.Text = tostring(clean) .. "%" end
-    if UI.moveFill then UI.moveFill.Size = UDim2.new(clean / 100, 0, 1, 0) end
-    if UI.moveSub and subText then UI.moveSub.Text = tostring(subText) end
-end
+local function stepGradualSpeed()
+    local _, hum, root = getRig()
+    if not hum then return end
 
-local function syncMoveBtn()
-    if UI.moveBtn and UI.moveBtn.Parent then
-        UI.moveBtn.Text = State.isMoving and "⏹️ إيقاف التنقل" or "⚡ AI التنقل (رجوع)"
-        UI.moveBtn.BackgroundColor3 = State.isMoving
-            and Color3.fromRGB(165, 65, 75)
-            or Color3.fromRGB(45, 95, 180)
+    if root and root.AssemblyLinearVelocity.Magnitude > 95 then
+        zeroVel(root)
     end
+
+    local desired = Config.SpeedEnabled and Config.TargetSpeed or 16
+    local cur = State.currentSpeed
+
+    if math.abs(desired - cur) <= Config.RampStep then
+        cur = desired
+    elseif cur < desired then
+        cur = cur + Config.RampStep
+    elseif cur > desired then
+        cur = cur - Config.RampStep
+    end
+
+    State.currentSpeed = cur
+    pcall(function()
+        hum.WalkSpeed = cur
+    end)
 end
 
--- تنظيف وتنعيم المسار مع الحفاظ على نقطة البداية الأهم
 local function cleanRouteWithOrigin(currentPos)
     if not State.originPos and currentPos then
         State.originPos = currentPos
@@ -208,10 +241,11 @@ local function cleanRouteWithOrigin(currentPos)
     if not State.originPos then return end
 
     local clean = { State.originPos }
-    for _, pt in ipairs(State.trailPoints) do
+    for i = 1, #State.trailPoints do
+        local pt = State.trailPoints[i]
         local prev = clean[#clean]
         local d = (pt - prev).Magnitude
-        if d >= Config.MinMergeDist and d <= 32.0 and math.abs(pt.Y - prev.Y) <= 18.0 then
+        if d >= 2.8 and d <= 32.0 and math.abs(pt.Y - prev.Y) <= 18.0 then
             local loopIdx = nil
             if #clean >= 3 then
                 for j = 2, #clean - 1 do
@@ -278,8 +312,10 @@ local function scanDetectAndRadar(myRoot)
     local flatRight = Vector3.new(-flatLook.Z, 0, flatLook.X)
 
     local nearest = nil
+    local allPlayers = Players:GetPlayers()
 
-    for _, plr in ipairs(Players:GetPlayers()) do
+    for i = 1, #allPlayers do
+        local plr = allPlayers[i]
         if plr ~= LocalPlayer then
             ensureRedHighlight(plr)
             local char = plr.Character
@@ -325,13 +361,31 @@ local function scanDetectAndRadar(myRoot)
 
     State.closestDist = nearest
     if not State.isMoving then
-        updateStatus("الكشف والرادار نشط")
+        updateStatus("شغال ✅")
+    end
+end
+
+local function setMoveBanner(visible, pct, subText)
+    if not UI.moveBanner or not UI.moveBanner.Parent then return end
+    local clean = math.clamp(math.floor((pct or 0) + 0.5), 0, 100)
+    UI.moveBanner.Visible = visible
+    if UI.movePct then UI.movePct.Text = tostring(clean) .. "%" end
+    if UI.moveFill then UI.moveFill.Size = UDim2.new(clean / 100, 0, 1, 0) end
+    if UI.moveSub and subText then UI.moveSub.Text = tostring(subText) end
+end
+
+local function syncMoveBtn()
+    if UI.moveBtn and UI.moveBtn.Parent then
+        UI.moveBtn.Text = State.isMoving and "⏹️ إيقاف التنقل" or "⚡ تنقل تدريجي للبداية"
+        UI.moveBtn.BackgroundColor3 = State.isMoving
+            and Color3.fromRGB(165, 65, 75)
+            or Color3.fromRGB(45, 95, 180)
     end
 end
 
 local function stopAIMove(msg)
     State.cancelMove = true
-    State.moveSession += 1
+    State.moveSession = State.moveSession + 1
     State.isMoving = false
     setMoveBanner(false, 0, "")
     syncMoveBtn()
@@ -348,7 +402,6 @@ local function stopAIMove(msg)
     end
 end
 
--- تنقل تدريجي نحو نقطة البداية الأهم مع حذف المسار الذي تم الرجوع عليه
 local function runAIMove()
     local char, hum, root = getRig()
     if not char or not hum or not root then
@@ -357,7 +410,7 @@ local function runAIMove()
     end
 
     if State.isMoving then
-        stopAIMove("تم إيقاف AI التنقل")
+        stopAIMove("تم إيقاف التنقل")
         return
     end
 
@@ -376,14 +429,14 @@ local function runAIMove()
     end
 
     local totalSteps = math.max(#State.trailPoints, 1)
-    State.moveSession += 1
+    State.moveSession = State.moveSession + 1
     local sid = State.moveSession
     State.isMoving = true
     State.cancelMove = false
 
     syncMoveBtn()
-    setMoveBanner(true, 0, "جاري التنقل نحو البداية...")
-    updateStatus("⚡ AI التنقل جاري...")
+    setMoveBanner(true, 0, "جاري التنقل...")
+    updateStatus("⚡ تنقل تدريجي جاري...")
 
     while #State.trailPoints > 1 do
         if State.cancelMove or State.moveSession ~= sid then break end
@@ -401,7 +454,7 @@ local function runAIMove()
             local _, sHum, sRoot = getRig()
             if not sHum or not sRoot then break end
 
-            if sRoot.AssemblyLinearVelocity.Magnitude > Config.FlingVelLimit then
+            if sRoot.AssemblyLinearVelocity.Magnitude > 95 then
                 zeroVel(sRoot)
             end
 
@@ -416,7 +469,7 @@ local function runAIMove()
             local done = (totalSteps - #State.trailPoints) + t
             local pct = math.clamp(math.floor((done / totalSteps) * 100 + 0.5), 1, 99)
             setMoveBanner(true, pct, "نسبة الوصول: " .. tostring(pct) .. "%")
-            task.wait(Config.MoveStepIntervalSec)
+            task.wait(Config.MoveStepInterval)
         end
 
         if not State.cancelMove and State.moveSession == sid then
@@ -448,21 +501,285 @@ local function runAIMove()
 end
 
 local function buildUI()
-    if CoreGui:FindFirstChild("MergedRedESP_Radar_AIMoveUI") then
-        CoreGui.MergedRedESP_Radar_AIMoveUI:Destroy()
+    local parentGui = getParentGui()
+    if not parentGui then return end
+
+    local existing = parentGui:FindFirstChild("CompatSuiteUI")
+    if existing then
+        pcall(function() existing:Destroy() end)
     end
 
     local sg = Instance.new("ScreenGui")
-    sg.Name = "MergedRedESP_Radar_AIMoveUI"
+    sg.Name = "CompatSuiteUI"
     sg.ResetOnSpawn = false
-    sg.Parent = CoreGui
+    sg.Parent = parentGui
+    UI.gui = sg
 
     -- إشعار التنقل ونسبة الوصول
     local mBanner = Instance.new("Frame")
-    mBanner.Size = UDim2.new(0, 285, 0, 78)
-    mBanner.Position = UDim2.new(0.5, -142.5, 0.06, 0)
+    mBanner.Size = UDim2.new(0, 280, 0, 74)
+    mBanner.Position = UDim2.new(0.5, -140, 0.06, 0)
     mBanner.BackgroundColor3 = Color3.fromRGB(16, 18, 28)
+    mBanner.BorderSizePixel = 0
     mBanner.Visible = false
     mBanner.ZIndex = 22
     mBanner.Parent = sg
-    Instance.new("UICorner", mBanner).CornerRadius = UDim.new(0
+    Instance.new("UICorner", mBanner).CornerRadius = UDim.new(0, 12)
+
+    local mTitle = Instance.new("TextLabel")
+    mTitle.Size = UDim2.new(0.7, -10, 0, 24)
+    mTitle.Position = UDim2.new(0, 10, 0, 5)
+    mTitle.BackgroundTransparency = 1
+    mTitle.Text = "⚡ جاري التنقل"
+    mTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    mTitle.Font = Enum.Font.GothamBlack
+    mTitle.TextSize = 15
+    mTitle.TextXAlignment = Enum.TextXAlignment.Left
+    mTitle.ZIndex = 23
+    mTitle.Parent = mBanner
+
+    local mPct = Instance.new("TextLabel")
+    mPct.Size = UDim2.new(0.3, -10, 0, 24)
+    mPct.Position = UDim2.new(0.7, 0, 0, 5)
+    mPct.BackgroundTransparency = 1
+    mPct.Text = "0%"
+    mPct.TextColor3 = Color3.fromRGB(110, 235, 165)
+    mPct.Font = Enum.Font.GothamBlack
+    mPct.TextSize = 15
+    mPct.TextXAlignment = Enum.TextXAlignment.Right
+    mPct.ZIndex = 23
+    mPct.Parent = mBanner
+
+    local mBg = Instance.new("Frame")
+    mBg.Size = UDim2.new(1, -20, 0, 10)
+    mBg.Position = UDim2.new(0, 10, 0, 35)
+    mBg.BackgroundColor3 = Color3.fromRGB(36, 40, 58)
+    mBg.BorderSizePixel = 0
+    mBg.ZIndex = 23
+    mBg.Parent = mBanner
+    Instance.new("UICorner", mBg).CornerRadius = UDim.new(1, 0)
+
+    local mFill = Instance.new("Frame")
+    mFill.Size = UDim2.new(0, 0, 1, 0)
+    mFill.BackgroundColor3 = Color3.fromRGB(52, 195, 115)
+    mFill.BorderSizePixel = 0
+    mFill.ZIndex = 24
+    mFill.Parent = mBg
+    Instance.new("UICorner", mFill).CornerRadius = UDim.new(1, 0)
+
+    local mSub = Instance.new("TextLabel")
+    mSub.Size = UDim2.new(1, -20, 0, 20)
+    mSub.Position = UDim2.new(0, 10, 0, 49)
+    mSub.BackgroundTransparency = 1
+    mSub.Text = "نسبة الوصول: 0%"
+    mSub.TextColor3 = Color3.fromRGB(195, 210, 235)
+    mSub.Font = Enum.Font.GothamSemibold
+    mSub.TextSize = 11
+    mSub.TextXAlignment = Enum.TextXAlignment.Left
+    mSub.ZIndex = 23
+    mSub.Parent = mBanner
+
+    UI.moveBanner = mBanner
+    UI.movePct = mPct
+    UI.moveFill = mFill
+    UI.moveSub = mSub
+
+    -- إشعار اقتراب لاعب
+    local alert = Instance.new("Frame")
+    alert.Size = UDim2.new(0, 280, 0, 58)
+    alert.Position = UDim2.new(0.5, -140, 0.16, 0)
+    alert.BackgroundColor3 = Color3.fromRGB(48, 16, 20)
+    alert.BorderSizePixel = 0
+    alert.Visible = false
+    alert.ZIndex = 25
+    alert.Parent = sg
+    Instance.new("UICorner", alert).CornerRadius = UDim.new(0, 12)
+
+    local aTitle = Instance.new("TextLabel")
+    aTitle.Size = UDim2.new(1, -16, 0, 22)
+    aTitle.Position = UDim2.new(0, 8, 0, 4)
+    aTitle.BackgroundTransparency = 1
+    aTitle.Text = "🚨 تنبيه اقتراب لاعب!"
+    aTitle.TextColor3 = Color3.fromRGB(255, 125, 125)
+    aTitle.Font = Enum.Font.GothamBlack
+    aTitle.TextSize = 13
+    aTitle.TextXAlignment = Enum.TextXAlignment.Left
+    aTitle.ZIndex = 26
+    aTitle.Parent = alert
+
+    local aSub = Instance.new("TextLabel")
+    aSub.Size = UDim2.new(1, -16, 0, 22)
+    aSub.Position = UDim2.new(0, 8, 0, 26)
+    aSub.BackgroundTransparency = 1
+    aSub.Text = ""
+    aSub.TextColor3 = Color3.fromRGB(255, 225, 225)
+    aSub.Font = Enum.Font.GothamSemibold
+    aSub.TextSize = 11
+    aSub.TextXAlignment = Enum.TextXAlignment.Left
+    aSub.ZIndex = 26
+    aSub.Parent = alert
+
+    UI.alertBanner = alert
+    UI.alertTitle = aTitle
+    UI.alertSub = aSub
+
+    -- الرادار الدائري الصغير
+    local radar = Instance.new("Frame")
+    radar.Size = UDim2.new(0, 108, 0, 108)
+    radar.Position = UDim2.new(0.03, 0, 0.14, 0)
+    radar.BackgroundColor3 = Color3.fromRGB(16, 18, 28)
+    radar.BackgroundTransparency = 0.15
+    radar.BorderSizePixel = 0
+    radar.Active = true
+    radar.Draggable = true
+    radar.ZIndex = 12
+    radar.Parent = sg
+    Instance.new("UICorner", radar).CornerRadius = UDim.new(1, 0)
+
+    local meDot = Instance.new("Frame")
+    meDot.Size = UDim2.new(0, 8, 0, 8)
+    meDot.AnchorPoint = Vector2.new(0.5, 0.5)
+    meDot.Position = UDim2.new(0.5, 0, 0.5, 0)
+    meDot.BackgroundColor3 = Color3.fromRGB(95, 215, 255)
+    meDot.BorderSizePixel = 0
+    meDot.ZIndex = 16
+    meDot.Parent = radar
+    Instance.new("UICorner", meDot).CornerRadius = UDim.new(1, 0)
+
+    UI.radarFrame = radar
+
+    -- لوحة التحكم
+    local panel = Instance.new("Frame")
+    panel.Size = UDim2.new(0, 265, 0, 198)
+    panel.Position = UDim2.new(0.5, -132.5, 0.26, 0)
+    panel.BackgroundColor3 = Color3.fromRGB(18, 20, 30)
+    panel.BorderSizePixel = 0
+    panel.Active = true
+    panel.Draggable = true
+    panel.Parent = sg
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 8)
+    pad.PaddingLeft = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 8)
+    pad.Parent = panel
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 6)
+    layout.Parent = panel
+
+    local moveBtn = Instance.new("TextButton")
+    moveBtn.Size = UDim2.new(1, 0, 0, 34)
+    moveBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 180)
+    moveBtn.BorderSizePixel = 0
+    moveBtn.Text = "⚡ تنقل تدريجي للبداية"
+    moveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    moveBtn.Font = Enum.Font.GothamBold
+    moveBtn.TextSize = 11.5
+    moveBtn.Parent = panel
+    Instance.new("UICorner", moveBtn).CornerRadius = UDim.new(0, 8)
+    moveBtn.MouseButton1Click:Connect(function()
+        task.spawn(runAIMove)
+    end)
+    UI.moveBtn = moveBtn
+
+    local speedBtn = Instance.new("TextButton")
+    speedBtn.Size = UDim2.new(1, 0, 0, 34)
+    speedBtn.BackgroundColor3 = Color3.fromRGB(48, 88, 165)
+    speedBtn.BorderSizePixel = 0
+    speedBtn.Text = "⚡ سرعة تدريجية: 22 (تبديل)"
+    speedBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    speedBtn.Font = Enum.Font.GothamBold
+    speedBtn.TextSize = 11.5
+    speedBtn.Parent = panel
+    Instance.new("UICorner", speedBtn).CornerRadius = UDim.new(0, 8)
+    speedBtn.MouseButton1Click:Connect(function()
+        local presets = { 16, 22, 28, 34 }
+        local nextVal = 22
+        for i = 1, #presets do
+            if presets[i] == Config.TargetSpeed then
+                nextVal = presets[(i % #presets) + 1]
+                break
+            end
+        end
+        Config.TargetSpeed = nextVal
+        speedBtn.Text = "⚡ سرعة تدريجية: " .. tostring(nextVal) .. " (تبديل)"
+        updateStatus("الهدف التدريجي: " .. tostring(nextVal))
+    end)
+    UI.speedBtn = speedBtn
+
+    local detectBtn = Instance.new("TextButton")
+    detectBtn.Size = UDim2.new(1, 0, 0, 34)
+    detectBtn.BackgroundColor3 = Color3.fromRGB(185, 45, 58)
+    detectBtn.BorderSizePixel = 0
+    detectBtn.Text = "🔴 كشف أحمر + رادار : مفعل ✅"
+    detectBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    detectBtn.Font = Enum.Font.GothamBold
+    detectBtn.TextSize = 11.5
+    detectBtn.Parent = panel
+    Instance.new("UICorner", detectBtn).CornerRadius = UDim.new(0, 8)
+    detectBtn.MouseButton1Click:Connect(function()
+        Config.DetectEnabled = not Config.DetectEnabled
+        if Config.DetectEnabled then
+            detectBtn.Text = "🔴 كشف أحمر + رادار : مفعل ✅"
+            detectBtn.BackgroundColor3 = Color3.fromRGB(185, 45, 58)
+            updateStatus("الكشف مفعل ✅")
+        else
+            detectBtn.Text = "⚪ كشف أحمر + رادار : مطفأ ❌"
+            detectBtn.BackgroundColor3 = Color3.fromRGB(55, 58, 74)
+            clearAllHighlights()
+            clearRadarDots()
+            if UI.alertBanner then UI.alertBanner.Visible = false end
+            updateStatus("الكشف مطفأ ❌")
+        end
+    end)
+    UI.detectBtn = detectBtn
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 44)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = ""
+    lbl.TextColor3 = Color3.fromRGB(215, 220, 235)
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 11
+    lbl.TextWrapped = true
+    lbl.Parent = panel
+    UI.statusLbl = lbl
+
+    updateStatus()
+end
+
+Players.PlayerRemoving:Connect(function(plr)
+    removeHighlightFor(plr)
+end)
+
+LocalPlayer.CharacterAdded:Connect(function()
+    stopAIMove("تم تحديث الشخصية")
+    State.originPos = nil
+    State.trailPoints = {}
+    State.lastRecordedPos = nil
+end)
+
+pcall(buildUI)
+syncMoveBtn()
+
+RunService.Heartbeat:Connect(function()
+    local _, _, root = getRig()
+    if root then
+        recordPathLightly(root)
+    end
+
+    local now = os.clock()
+    if (now - State.lastSpeedClk) >= Config.SpeedStepInterval then
+        State.lastSpeedClk = now
+        pcall(stepGradualSpeed)
+    end
+
+    if (now - State.lastScanClk) >= Config.ScanIntervalSec then
+        State.lastScanClk = now
+        pcall(function()
+            scanDetectAndRadar(root)
+        end)
+    end
+end)
