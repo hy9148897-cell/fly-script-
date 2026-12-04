@@ -1,7 +1,10 @@
 -- ============================================================================
--- [[ AI PATH DIRECTOR - ZERO-LAG ROUTE READER, THINKER & MANAGER ]]
--- Reads and audits the entire path, thinks as you move or return, manages
--- clean trail nodes and safe/low speed, and runs on a tight zero-lag budget.
+-- [[ TITAN MAP SUITE + MEGA AI DIRECTOR - ZERO-LAG EDITION ]]
+-- Combines:
+--   1. Mega AI Director (Path management, anti-spin, threat detection, speed drop)
+--   2. Gradual Backtrack + Route Recording + Big "⚡ جاري التنقل" % Banner
+--   3. Smart ProximityPrompt & ClickDetector Map Interaction
+--   4. Anti-Fling Velocity Guard + Nearby Threat Radar + Local Clutter Clean
 -- ============================================================================
 
 local Players = game:GetService("Players")
@@ -11,21 +14,23 @@ local CoreGui = game:GetService("CoreGui")
 local LocalPlayer = Players.LocalPlayer
 
 local Config = {
-    Enabled           = true,
-    RecordingEnabled  = true,
-    ShowBigBanner     = true,
+    -- المفاتيح العامة
+    Enabled            = true,
+    RecordingEnabled   = true,
+    ShowBigBanner      = true,
 
-    -- إعدادات خفة الأداء ومنع اللاق
-    AIDecisionPeriod  = 0.14,  -- تفكير ذكاء اصطناعي كل 0.14 ثانية (خفيف جداً)
-    RecordStepDist    = 4.2,
-    MaxTrailPoints    = 180,
-    MinMergeDist      = 2.2,   -- دمج النقاط المتقاربة لتقليل عدد النقاط
+    -- جدولة الذكاء الاصطناعي لمنع اللاق
+    AIDecisionPeriod   = 0.14,  -- نبضة إدارة المسار والقرارات
+    AIScanPeriod       = 0.28,  -- نبضة فحص التهديدات وعناصر الماب
+    RecordStepDist     = 4.2,
+    MaxTrailPoints     = 180,
+    MinMergeDist       = 2.2,
 
-    -- كشف الدوران وتنظيف المسار
-    AntiSpinOn        = true,
-    SpinWindowSec     = 2.5,
-    SpinAccumTurnRad  = 5.0,
-    SpinClusterRadius = 9.5,
+    -- كشف الدوران وتنظيفه
+    AntiSpinOn         = true,
+    SpinWindowSec      = 2.5,
+    SpinAccumTurnRad   = 5.0,
+    SpinClusterRadius  = 9.5,
 
     -- ملفات السرعة
     SpeedProfiles = {
@@ -34,32 +39,40 @@ local Config = {
         Fast   = { label = "سريعة",        stepDist = 5.4, stepDelay = 0.045, walkSpeed = 24 }
     },
 
-    -- مراقبة الخطر وخفض السرعة للناصية
-    AIMonitorOn       = true,
-    ThreatScanRadius  = 34,
-    FrameSpikeSec     = 0.10,
-    FlingVelLimit     = 90,
-    LowSpeedHoldSec   = 2.2
+    -- ذكاء اصطناعي مراقبة الخطر وخفض السرعة للناصية
+    AIMonitorOn        = true,
+    ThreatScanRadius   = 35,
+    FrameSpikeSec      = 0.10,
+    FlingVelLimit      = 90,
+    LowSpeedHoldSec    = 2.2,
+
+    -- ميزات الماب الإضافية
+    AutoInteractOn     = false,
+    InteractRadius     = 16,
+    InteractCooldown   = 0.65,
+    AntiFlingOn        = true
 }
 
 local State = {
-    trailPoints      = {}, -- { Vector3 }
-    turnSamples      = {}, -- { t = number, dYaw = number, pos = Vector3 }
+    trailPoints      = {},
+    turnSamples      = {},
     lastYaw          = nil,
     lastTrackedPos   = nil,
-    aiModeText       = "يراقب المسار",
-    aiCleanedCount   = 0,
+    lastInteractTime = 0,
+    lastDecisionClk  = 0,
+    lastScanClk      = 0,
     selectedSpeed    = "Normal",
     effectiveSpeed   = "Normal",
     lowSpeedUntil    = 0,
+    aiDecisionLabel  = "يراقب الماب والمسار",
+    threatCountNear  = 0,
+    cleanedNodesCnt  = 0,
     isReturning      = false,
     cancelFlag       = false,
     sessionCounter   = 0,
     activeSession    = 0,
-    lastThinkClock   = 0,
-    lastThreatClock  = 0,
     progressPercent  = 0,
-    statusNote       = "جاهز — AI يدير المسار بخفة"
+    statusNote       = "جاهز — الذكاء الاصطناعي الضخم يعمل بدون لاق"
 }
 
 local UI = {
@@ -70,6 +83,8 @@ local UI = {
     recordBtn   = nil,
     speedBtn    = nil,
     aiBtn       = nil,
+    interactBtn = nil,
+    flingBtn    = nil,
     statusLbl   = nil,
     bannerFrame = nil,
     bannerTitle = nil,
@@ -111,10 +126,11 @@ local function updateStatusText(msg)
     local prof = getActiveProfile()
     if UI.statusLbl and UI.statusLbl.Parent then
         UI.statusLbl.Text = string.format(
-            "%s | AI: %s | %s | نقاط: %d",
+            "%s | AI: %s | %s | تهديد: %d | نقاط: %d",
             State.statusNote,
-            State.aiModeText,
+            State.aiDecisionLabel,
             prof.label,
+            State.threatCountNear,
             #State.trailPoints
         )
     end
@@ -155,17 +171,93 @@ local function applyWalkSpeedToHum(hum)
     end
 end
 
-local function triggerLowSpeedAI(reason)
+local function triggerLowSpeedAI(reasonText)
     State.lowSpeedUntil = os.clock() + Config.LowSpeedHoldSec
     State.effectiveSpeed = "Low"
-    State.aiModeText = "خفض للناصية (" .. tostring(reason) .. ")"
+    State.aiDecisionLabel = "ناصية (" .. tostring(reasonText) .. ")"
     local _, hum = getRig()
     applyWalkSpeedToHum(hum)
     syncSpeedButton()
     updateStatusText("🛡️ AI خفض السرعة للناصية")
 end
 
--- قراءة وتنظيف كامل المسار بذكاء وبأقل عدد ممكن من العمليات (بدون لاق)
+-- وحدة حماية الفيزياء والسرعات الشاذة (Anti-Fling)
+local function guardPhysics(root)
+    if not Config.AntiFlingOn or not root then
+        return false
+    end
+    local linSpd = root.AssemblyLinearVelocity.Magnitude
+    local angSpd = root.AssemblyAngularVelocity.Magnitude
+    if (linSpd ~= linSpd) or (angSpd ~= angSpd) or (linSpd > Config.FlingVelLimit) or (angSpd > 140) then
+        zeroVel(root)
+        return true
+    end
+    return false
+end
+
+-- وحدة التفاعل الذكي مع عناصر الماب (ProximityPrompt & ClickDetector)
+local function scanAndInteractMap(root)
+    if not Config.AutoInteractOn or not root then
+        return
+    end
+    local now = os.clock()
+    if (now - State.lastInteractTime) < Config.InteractCooldown then
+        return
+    end
+
+    local rootPos = root.Position
+    local triggeredAny = false
+
+    for _, desc in ipairs(workspace:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") and desc.Enabled then
+            local parent = desc.Parent
+            local pos = parent and (parent:IsA("BasePart") and parent.Position or (parent:IsA("Attachment") and parent.WorldPosition))
+            if pos and (pos - rootPos).Magnitude <= math.min(Config.InteractRadius, desc.MaxActivationDistance + 4) then
+                pcall(function()
+                    if fireproximityprompt then
+                        fireproximityprompt(desc)
+                        triggeredAny = true
+                    end
+                end)
+                if triggeredAny then break end
+            end
+        elseif desc:IsA("ClickDetector") then
+            local parent = desc.Parent
+            local pos = parent and (parent:IsA("BasePart") and parent.Position or (parent:IsA("Model") and parent:GetPivot().Position))
+            if pos and (pos - rootPos).Magnitude <= math.min(Config.InteractRadius, desc.MaxActivationDistance + 4) then
+                pcall(function()
+                    if fireclickdetector then
+                        fireclickdetector(desc)
+                        triggeredAny = true
+                    end
+                end)
+                if triggeredAny then break end
+            end
+        end
+    end
+
+    if triggeredAny then
+        State.lastInteractTime = now
+    end
+end
+
+-- تنظيف الآثار المحلية المؤقتة لتخفيف الحمل البصري بدون لمس أساسيات الماب
+local function cleanLocalClutter()
+    local removed = 0
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+            if obj.Parent and obj.Parent.Name ~= "HumanoidRootPart" then
+                pcall(function()
+                    obj.Enabled = false
+                    removed += 1
+                end)
+            end
+        end
+    end
+    updateStatusText("✨ تم تخفيف " .. tostring(removed) .. " مؤثر بصري محلياً")
+end
+
+-- قراءة وتنظيف كامل المسار بذكاء وبأقل عدد ممكن من العمليات
 local function readAndAuditFullPath(curPos)
     local pts = State.trailPoints
     local n = #pts
@@ -173,7 +265,6 @@ local function readAndAuditFullPath(curPos)
         return
     end
 
-    -- 1. إذا كان هناك دوران متكرر في مكان ضيق يمسح الدوران ويبدأ مسار جديد نظيف
     if Config.AntiSpinOn and #State.turnSamples >= 4 then
         local totalTurn = 0
         local minX, maxX = curPos.X, curPos.X
@@ -195,33 +286,30 @@ local function readAndAuditFullPath(curPos)
                 if (pts[i] - curPos).Magnitude > Config.SpinClusterRadius then
                     table.insert(clean, pts[i])
                 else
-                    State.aiCleanedCount += 1
+                    State.cleanedNodesCnt += 1
                 end
             end
             table.insert(clean, curPos)
             State.trailPoints = clean
             State.turnSamples = {}
-            State.aiModeText = "مسح دوران وحدث المسار"
+            State.aiDecisionLabel = "مسح دوران وحدث المسار"
             return
         end
     end
 
-    -- 2. قراءة المسار وتصفية النقاط المتقاربة أو القفزات الشاذة بمرور واحد سريع
     local compacted = { pts[1] }
     for i = 2, n do
         local prev = compacted[#compacted]
         local cand = pts[i]
         local dist = (cand - prev).Magnitude
         local dy = math.abs(cand.Y - prev.Y)
-
         if dist >= Config.MinMergeDist and dist <= 32.0 and dy <= 18.0 then
             table.insert(compacted, cand)
         else
-            State.aiCleanedCount += 1
+            State.cleanedNodesCnt += 1
         end
     end
 
-    -- إبقاء المسار ضمن الحد الأقصى للحفاظ على سلاسة الذاكرة والأداء
     while #compacted > Config.MaxTrailPoints do
         table.remove(compacted, 1)
     end
@@ -229,21 +317,67 @@ local function readAndAuditFullPath(curPos)
     State.trailPoints = compacted
 end
 
--- عقل ذكاء اصطناعي إدارة المسار أثناء الحركة
-local function aiPathDirectorStep(dt, hum, root)
+-- فحص التهديدات المحيطة بشكل مجدول بدون لاق
+local function scanNearbyThreats(pos)
+    local nearCount = 0
+    local watchingMe = false
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local oRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+            if oRoot then
+                local delta = pos - oRoot.Position
+                local dist = delta.Magnitude
+                if dist > 0.5 and dist <= Config.ThreatScanRadius then
+                    nearCount += 1
+                    if oRoot.CFrame.LookVector:Dot(delta / dist) >= 0.78 then
+                        watchingMe = true
+                    end
+                end
+            end
+        end
+    end
+    State.threatCountNear = nearCount
+    return watchingMe
+end
+
+-- عقل الذكاء الاصطناعي الضخم المجدول
+local function megaAIDirectorStep(dt, hum, root)
     local now = os.clock()
-    if (now - State.lastThinkClock) < Config.AIDecisionPeriod then
+
+    if guardPhysics(root) and Config.AIMonitorOn then
+        triggerLowSpeedAI("اندفاع")
+    end
+
+    if (now - State.lastScanClk) >= Config.AIScanPeriod then
+        State.lastScanClk = now
+        if Config.AIMonitorOn then
+            local watching = scanNearbyThreats(root.Position)
+            if watching then
+                triggerLowSpeedAI("أنظار قريبة")
+            elseif dt and dt > Config.FrameSpikeSec then
+                triggerLowSpeedAI("تذبذب")
+            end
+        end
+        if Config.AutoInteractOn and not State.isReturning then
+            scanAndInteractMap(root)
+        end
+    end
+
+    if (now - State.lastDecisionClk) < Config.AIDecisionPeriod then
         return
     end
-    State.lastThinkClock = now
+    State.lastDecisionClk = now
+
+    if now >= State.lowSpeedUntil and State.effectiveSpeed ~= State.selectedSpeed then
+        State.effectiveSpeed = State.selectedSpeed
+        applyWalkSpeedToHum(hum)
+        syncSpeedButton()
+    end
 
     local pos = root.Position
-
-    -- فحص هل اللاعب يتحرك فعلاً أم واقف
     local movedDist = State.lastTrackedPos and (pos - State.lastTrackedPos).Magnitude or 0
     State.lastTrackedPos = pos
 
-    -- تتبع دوران اللاعب بخفة
     local _, yaw = root.CFrame:ToOrientation()
     if State.lastYaw == nil then
         State.lastYaw = yaw
@@ -261,61 +395,25 @@ local function aiPathDirectorStep(dt, hum, root)
         table.remove(State.turnSamples, 1)
     end
 
-    -- مراقبة الخطر وتذبذب الإطار وخفض السرعة للناصية
-    if Config.AIMonitorOn then
-        if dt and dt > Config.FrameSpikeSec then
-            triggerLowSpeedAI("تذبذب")
-        elseif root.AssemblyLinearVelocity.Magnitude > Config.FlingVelLimit then
-            zeroVel(root)
-            triggerLowSpeedAI("اندفاع")
-        elseif (now - State.lastThreatClock) >= 0.30 then
-            State.lastThreatClock = now
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character then
-                    local oRoot = plr.Character:FindFirstChild("HumanoidRootPart")
-                    if oRoot then
-                        local delta = pos - oRoot.Position
-                        local dist = delta.Magnitude
-                        if dist > 0.5 and dist <= Config.ThreatScanRadius then
-                            if oRoot.CFrame.LookVector:Dot(delta / dist) >= 0.78 then
-                                triggerLowSpeedAI("خطر قريب")
-                                break
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if now >= State.lowSpeedUntil and State.effectiveSpeed ~= State.selectedSpeed then
-        State.effectiveSpeed = State.selectedSpeed
-        applyWalkSpeedToHum(hum)
-        syncSpeedButton()
-    end
-
     if State.isReturning then
-        State.aiModeText = "يدير الرجوع التدريجي"
+        State.aiDecisionLabel = "يدير الرجوع التدريجي"
         return
     end
 
-    -- تسجيل نقطة جديدة إذا تحرك اللاعب لمسافة الخطوة
     if Config.Enabled and Config.RecordingEnabled and movedDist >= 0.1 then
         local lastPt = State.trailPoints[#State.trailPoints]
         if not lastPt then
             table.insert(State.trailPoints, pos)
-            State.aiModeText = "بدأ قراءة المسار"
+            State.aiDecisionLabel = "بدأ قراءة المسار"
         elseif (pos - lastPt).Magnitude >= Config.RecordStepDist then
             table.insert(State.trailPoints, pos)
             readAndAuditFullPath(pos)
-            if os.clock() >= State.lowSpeedUntil then
-                State.aiModeText = "يقرأ ويدير المسار"
+            if now >= State.lowSpeedUntil then
+                State.aiDecisionLabel = "يقرأ ويدير المسار"
             end
         end
-    elseif movedDist <= 0.1 then
-        if os.clock() >= State.lowSpeedUntil then
-            State.aiModeText = "بانتظار حركتك"
-        end
+    elseif movedDist <= 0.1 and now >= State.lowSpeedUntil then
+        State.aiDecisionLabel = "بانتظار حركتك"
     end
 end
 
@@ -514,12 +612,12 @@ local function cycleSpeedProfile()
 end
 
 local function buildUI()
-    if CoreGui:FindFirstChild("AIPathDirectorUI") then
-        CoreGui.AIPathDirectorUI:Destroy()
+    if CoreGui:FindFirstChild("TitanMapSuiteAIUI") then
+        CoreGui.TitanMapSuiteAIUI:Destroy()
     end
 
     local sg = Instance.new("ScreenGui")
-    sg.Name = "AIPathDirectorUI"
+    sg.Name = "TitanMapSuiteAIUI"
     sg.ResetOnSpawn = false
     sg.Parent = CoreGui
     UI.gui = sg
@@ -625,8 +723,8 @@ local function buildUI()
     Instance.new("UICorner", openBtn).CornerRadius = UDim.new(1, 0)
 
     local win = Instance.new("Frame")
-    win.Size = UDim2.new(0, 305, 0, 315)
-    win.Position = UDim2.new(0.5, -152.5, 0.16, 0)
+    win.Size = UDim2.new(0, 315, 0, 425)
+    win.Position = UDim2.new(0.5, -157.5, 0.12, 0)
     win.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
     win.Active = true
     win.Draggable = true
@@ -640,7 +738,7 @@ local function buildUI()
     end)
 
     local list = Instance.new("UIListLayout")
-    list.Padding = UDim.new(0, 6)
+    list.Padding = UDim.new(0, 5)
     list.Parent = win
 
     local pad = Instance.new("UIPadding")
@@ -651,12 +749,12 @@ local function buildUI()
 
     local function mkBtn(txt, col, fn)
         local b = Instance.new("TextButton")
-        b.Size = UDim2.new(1, 0, 0, 36)
+        b.Size = UDim2.new(1, 0, 0, 34)
         b.BackgroundColor3 = col
         b.Text = txt
         b.TextColor3 = Color3.fromRGB(255, 255, 255)
         b.Font = Enum.Font.GothamSemibold
-        b.TextSize = 12
+        b.TextSize = 11.5
         b.Parent = win
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
         b.MouseButton1Click:Connect(function()
@@ -678,14 +776,38 @@ local function buildUI()
         cycleSpeedProfile()
     end)
 
-    UI.aiBtn = mkBtn("🧠 AI إدارة المسار والخطر : مفعل ✅", Color3.fromRGB(38, 138, 86), function(b)
+    UI.aiBtn = mkBtn("🧠 AI الضخم (إدارة المسار والخطر) : مفعل ✅", Color3.fromRGB(38, 138, 86), function(b)
         Config.AIMonitorOn = not Config.AIMonitorOn
         b.Text = Config.AIMonitorOn
-            and "🧠 AI إدارة المسار والخطر : مفعل ✅"
-            or "🧠 AI إدارة المسار والخطر : مطفأ ❌"
+            and "🧠 AI الضخم (إدارة المسار والخطر) : مفعل ✅"
+            or "🧠 AI الضخم (إدارة المسار والخطر) : مطفأ ❌"
         b.BackgroundColor3 = Config.AIMonitorOn
             and Color3.fromRGB(38, 138, 86)
             or Color3.fromRGB(50, 50, 68)
+    end)
+
+    UI.interactBtn = mkBtn("⚡ تفاعل تلقائي مع عناصر الماب : مطفأ ❌", Color3.fromRGB(50, 50, 68), function(b)
+        Config.AutoInteractOn = not Config.AutoInteractOn
+        b.Text = Config.AutoInteractOn
+            and "⚡ تفاعل تلقائي مع عناصر الماب : مفعل ✅"
+            or "⚡ تفاعل تلقائي مع عناصر الماب : مطفأ ❌"
+        b.BackgroundColor3 = Config.AutoInteractOn
+            and Color3.fromRGB(38, 138, 86)
+            or Color3.fromRGB(50, 50, 68)
+    end)
+
+    UI.flingBtn = mkBtn("🛡️ حماية ضد القذف (Anti-Fling) : مفعل ✅", Color3.fromRGB(38, 138, 86), function(b)
+        Config.AntiFlingOn = not Config.AntiFlingOn
+        b.Text = Config.AntiFlingOn
+            and "🛡️ حماية ضد القذف (Anti-Fling) : مفعل ✅"
+            or "🛡️ حماية ضد القذف (Anti-Fling) : مطفأ ❌"
+        b.BackgroundColor3 = Config.AntiFlingOn
+            and Color3.fromRGB(38, 138, 86)
+            or Color3.fromRGB(50, 50, 68)
+    end)
+
+    mkBtn("✨ تخفيف المؤثرات المحلية (بدون لاق)", Color3.fromRGB(65, 95, 155), function()
+        cleanLocalClutter()
     end)
 
     mkBtn("🧹 تصفير المسار", Color3.fromRGB(70, 78, 108), function()
@@ -722,6 +844,6 @@ syncReturnButtons()
 RunService.Heartbeat:Connect(function(dt)
     local _, hum, root = getRig()
     if hum and root then
-        aiPathDirectorStep(dt, hum, root)
+        megaAIDirectorStep(dt, hum, root)
     end
 end)
