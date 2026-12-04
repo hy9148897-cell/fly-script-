@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
 
 local lp = Players.LocalPlayer
 if not lp then
@@ -35,13 +36,20 @@ local cfg = {
 
 local st = {
 	pts = {},
-	highlights = {},   -- كل نسخة/كيان له Highlight خاص به
-	radarDots = {},    -- كل نسخة/كيان له نقطة رادار خاصة به
+	highlights = {},
+	radarDots = {},
 	totalShown = 0,
 	gui = nil,
 	win = nil,
+	scWin = nil,
 	lbl = nil,
 	moveBtn = nil,
+	rangeBtn = nil,
+	guardBtn = nil,
+	copBtn = nil,
+	civBtn = nil,
+	recBtn = nil,
+	spdBtn = nil,
 	banner = nil,
 	pct = nil,
 	fill = nil,
@@ -60,16 +68,94 @@ local function getPlayerGui()
 	return ok and waited or nil
 end
 
-local function findAnchor(model)
+-- التحقق الصارم أن العنصر ليس أداة/أيتم/غرض/مبنى/مركبة
+local function isItemOrNonCharacter(obj)
+	if not obj then return true end
+	if obj:IsA("Tool") or obj:IsA("Accoutrement") or obj:IsA("BackpackItem") or obj:IsA("Folder") then
+		return true
+	end
+	if lp and lp.Backpack and obj:IsDescendantOf(lp.Backpack) then
+		return true
+	end
+
+	-- إذا كان نموذجاً بداخل أداة أو أيتم أو حقيبة
+	local anc = obj.Parent
+	while anc and anc ~= workspace do
+		if anc:IsA("Tool") or anc:IsA("Accoutrement") then
+			return true
+		end
+		local an = string.lower(anc.Name)
+		if string.find(an, "item") or string.find(an, "items") or string.find(an, "weapon")
+			or string.find(an, "weapons") or string.find(an, "gun") or string.find(an, "guns")
+			or string.find(an, "tool") or string.find(an, "tools") or string.find(an, "loot")
+			or string.find(an, "drop") or string.find(an, "drops") or string.find(an, "pickup")
+			or string.find(an, "cash") or string.find(an, "money") or string.find(an, "bag")
+			or string.find(an, "safe") or string.find(an, "vault") or string.find(an, "door")
+			or string.find(an, "vehicle") or string.find(an, "car") or string.find(an, "shop")
+			or string.find(an, "prop") or string.find(an, "props") or string.find(an, "furniture") then
+			return true
+		end
+		anc = anc.Parent
+	end
+
+	local n = string.lower(obj.Name)
+	local itemWords = {
+		"gun", "rifle", "pistol", "shotgun", "knife", "sword", "bat", "ammo",
+		"cash", "money", "bill", "dollar", "gold", "gem", "diamond", "keycard",
+		"key", "lockpick", "crowbar", "drill", "hack", "phone", "radio", "medkit",
+		"bandage", "food", "drink", "soda", "burger", "pizza", "box", "crate",
+		"chest", "safe", "vault", "door", "button", "lever", "sign", "poster",
+		"tree", "bush", "grass", "rock", "lamp", "light", "car", "truck", "heli",
+		"boat", "bike", "seat", "chair", "table", "bed", "wall", "floor", "roof",
+		"item", "tool", "weapon", "loot", "drop", "pickup", "gadget", "gear"
+	}
+	for i = 1, #itemWords do
+		if n == itemWords[i] or string.find(n, "^" .. itemWords[i] .. "[_%-%d]") or string.find(n, "[_%-%s]" .. itemWords[i] .. "$") then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function findCharacterAnchor(model)
 	if not model or not model.Parent then return nil end
 	local hrp = model:FindFirstChild("HumanoidRootPart")
 	if hrp and hrp:IsA("BasePart") then return hrp end
-	if model.PrimaryPart and model.PrimaryPart:IsA("BasePart") then return model.PrimaryPart end
-	local head = model:FindFirstChild("Head")
-	if head and head:IsA("BasePart") then return head end
 	local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
 	if torso and torso:IsA("BasePart") then return torso end
-	return model:FindFirstChildWhichIsA("BasePart", true)
+	local head = model:FindFirstChild("Head")
+	if head and head:IsA("BasePart") then return head end
+	if model.PrimaryPart and model.PrimaryPart:IsA("BasePart") then return model.PrimaryPart end
+	return nil
+end
+
+-- ذكاء اصطناعي للتأكد أن النموذج شخصية حقيقية (لاعب أو NPC أو حارس أو شرطي أو مدني) وليس أيتم
+local function isRealCharacterModel(model, plr)
+	if not model or not model:IsA("Model") or not model.Parent then return false end
+	if isItemOrNonCharacter(model) then return false end
+	if lp and lp.Character and (model == lp.Character or model:IsDescendantOf(lp.Character)) then
+		return false
+	end
+
+	if plr then
+		return findCharacterAnchor(model) ~= nil
+	end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if hum.Health <= 0 then return false end
+		return findCharacterAnchor(model) ~= nil
+	end
+
+	-- نموذج بدون Humanoid: يُقبل فقط إذا كان له Head و (Torso/UpperTorso/HumanoidRootPart) وليس أداة/غرض
+	local hasHead = model:FindFirstChild("Head") ~= nil
+	local hasBody = (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")) ~= nil
+	if hasHead and hasBody then
+		return findCharacterAnchor(model) ~= nil
+	end
+
+	return false
 end
 
 local function getMyRoot()
@@ -77,12 +163,36 @@ local function getMyRoot()
 	if not c or not c.Parent then return nil end
 	local h = c:FindFirstChildOfClass("Humanoid")
 	if h and h.Health <= 0 then return nil end
-	return findAnchor(c)
+	return findCharacterAnchor(c)
 end
 
 local function setStatus(txt)
 	if st.lbl and st.lbl.Parent then
 		st.lbl.Text = tostring(txt) .. " | الكل:" .. tostring(st.totalShown) .. " | سرعة:" .. math.floor(cfg.curSpd) .. " | نقاط:" .. #st.pts
+	end
+end
+
+local function syncMainButtons()
+	local md = Modes[cfg.mIdx] or Modes[1]
+	if st.rangeBtn then
+		st.rangeBtn.Text = md.name
+		st.rangeBtn.BackgroundColor3 = (cfg.mIdx == 1) and Color3.fromRGB(38, 138, 86)
+			or ((cfg.mIdx == 2) and Color3.fromRGB(175, 135, 25) or Color3.fromRGB(175, 45, 55))
+	end
+	if st.guardBtn then
+		st.guardBtn.Text = cfg.g and "حراس (أصفر): مفعل" or "حراس (أصفر): مطفأ"
+	end
+	if st.copBtn then
+		st.copBtn.Text = cfg.p and "شرطة (أحمر): مفعل" or "شرطة (أحمر): مطفأ"
+	end
+	if st.civBtn then
+		st.civBtn.Text = cfg.v and "مدنيين (أخضر): مفعل" or "مدنيين (أخضر): مطفأ"
+	end
+	if st.recBtn then
+		st.recBtn.Text = cfg.rec and "تسجيل المسار: مفعل" or "تسجيل المسار: مطفأ"
+	end
+	if st.spdBtn then
+		st.spdBtn.Text = "سرعة: " .. cfg.spd
 	end
 end
 
@@ -102,83 +212,63 @@ local function clearAllRadarDots()
 	end
 end
 
--- فحص كل النماذج/النسخ التي تمثل شخصية أو كيان بشري/روبوت بدون حذف أي نسخة
-local function isAnyCharacterCopy(obj)
-	if not obj or not obj:IsA("Model") or not obj.Parent then return false end
-	if lp and lp.Character and (obj == lp.Character or obj:IsDescendantOf(lp.Character)) then
-		return false
-	end
-
-	local hum = obj:FindFirstChildOfClass("Humanoid")
-	if hum then
-		return findAnchor(obj) ~= nil
-	end
-
-	local n = string.lower(obj.Name)
-	if string.find(n, "guard") or string.find(n, "cop") or string.find(n, "police")
-		or string.find(n, "swat") or string.find(n, "npc") or string.find(n, "bot")
-		or string.find(n, "civ") or string.find(n, "citizen") or string.find(n, "حارس")
-		or string.find(n, "شرط") or string.find(n, "مدن") or string.find(n, "dummy") then
-		return findAnchor(obj) ~= nil
-	end
-
-	return false
-end
-
--- ذكاء اصطناعي كامل لتحديد الدور (حارس أصفر / شرطي أحمر / مدني أخضر)
-local function aiFullClassify(plr, model)
+-- ذكاء اصطناعي مطور لتصنيف الشخصيات بدقة بين حارس / شرطي / مدني
+local function aiSmartRole(plr, model)
 	local guardScore, copScore, civScore = 0, 0, 0
-	local tokens = {}
+	local parts = {}
 
 	if plr then
-		if plr.Team and plr.Team.Name then table.insert(tokens, plr.Team.Name) end
-		if plr.Name then table.insert(tokens, plr.Name) end
-		if plr.DisplayName then table.insert(tokens, plr.DisplayName) end
+		if plr.Team and plr.Team.Name then table.insert(parts, plr.Team.Name) end
+		if plr.Name then table.insert(parts, plr.Name) end
+		if plr.DisplayName then table.insert(parts, plr.DisplayName) end
 	end
 
 	if model then
-		table.insert(tokens, model.Name)
+		table.insert(parts, model.Name)
 		local p, hops = model.Parent, 0
 		while p and p ~= workspace and hops < 6 do
-			table.insert(tokens, p.Name)
+			table.insert(parts, p.Name)
 			p = p.Parent
 			hops = hops + 1
 		end
 		for _, ch in ipairs(model:GetChildren()) do
 			if ch:IsA("StringValue") then
-				table.insert(tokens, ch.Name .. " " .. ch.Value)
+				table.insert(parts, ch.Name .. " " .. ch.Value)
 			elseif ch:IsA("Tool") then
-				table.insert(tokens, "tool:" .. ch.Name)
+				table.insert(parts, "tool:" .. ch.Name)
 			end
 		end
 		local okAttr, attrs = pcall(function() return model:GetAttributes() end)
 		if okAttr and type(attrs) == "table" then
 			for k, v in pairs(attrs) do
 				if type(v) == "string" then
-					table.insert(tokens, tostring(k) .. " " .. v)
+					table.insert(parts, tostring(k) .. " " .. v)
 				end
 			end
 		end
 	end
 
-	local text = string.lower(table.concat(tokens, " "))
+	local txt = string.lower(table.concat(parts, " "))
 
-	if string.find(text, "guard") or string.find(text, "bodyguard") or string.find(text, "bouncer") then
+	-- إشارات الحراس (أصفر)
+	if string.find(txt, "guard") or string.find(txt, "bodyguard") or string.find(txt, "bouncer") then
+		guardScore = guardScore + 6
+	end
+	if string.find(txt, "sec") or string.find(txt, "حارس") or string.find(txt, "حراس") or string.find(txt, "امن") or string.find(txt, "أمن") then
 		guardScore = guardScore + 5
 	end
-	if string.find(text, "sec") or string.find(text, "حارس") or string.find(text, "حراس") or string.find(text, "امن") or string.find(text, "أمن") then
-		guardScore = guardScore + 4
-	end
 
-	if string.find(text, "police") or string.find(text, "swat") or string.find(text, "sheriff") then
+	-- إشارات الشرطة (أحمر)
+	if string.find(txt, "police") or string.find(txt, "swat") or string.find(txt, "sheriff") then
+		copScore = copScore + 6
+	end
+	if string.find(txt, "cop") or string.find(txt, "officer") or string.find(txt, "شرط") or string.find(txt, "دور") then
 		copScore = copScore + 5
 	end
-	if string.find(text, "cop") or string.find(text, "officer") or string.find(text, "شرط") or string.find(text, "دور") then
-		copScore = copScore + 4
-	end
 
-	if string.find(text, "civ") or string.find(text, "citizen") or string.find(text, "hostage") or string.find(text, "مدن") or string.find(text, "رهين") then
-		civScore = civScore + 4
+	-- إشارات المدنيين (أخضر)
+	if string.find(txt, "civ") or string.find(txt, "citizen") or string.find(txt, "hostage") or string.find(txt, "مدن") or string.find(txt, "رهين") then
+		civScore = civScore + 5
 	end
 
 	if guardScore > copScore and guardScore >= 4 then return "g" end
@@ -195,7 +285,7 @@ local function roleVisuals(role)
 	return cfg.v, Color3.fromRGB(55, 225, 105), "مدني"
 end
 
-local function createSingleCopyHL(model, color)
+local function createCopyHighlight(model, color)
 	if not st.gui or not st.gui.Parent or not model or not model.Parent then return end
 	pcall(function()
 		local h = Instance.new("Highlight")
@@ -210,7 +300,7 @@ local function createSingleCopyHL(model, color)
 	end)
 end
 
-local function createSingleCopyDot(fd, fl, fr, dist, color, behind)
+local function createCopyRadarDot(fd, fl, fr, dist, color, behind)
 	if not st.radar or not st.radar.Parent or dist > 450 then return end
 	local rx = fd:Dot(fr) / 450
 	local rz = -fd:Dot(fl) / 450
@@ -245,8 +335,8 @@ local function triggerAlert(roleName, whoName, dist, behind)
 	end)
 end
 
--- فحص وإظهار كل الشخصيات وكل النسخ المرصودة بدون استثناء
-local function scanAllCopiesAI(myRoot)
+-- فحص شامل لكل الشخصيات والنسخ فقط (بدون الأيتمات نهائياً)
+local function scanCharactersAI(myRoot)
 	clearAllHighlights()
 	clearAllRadarDots()
 
@@ -272,17 +362,14 @@ local function scanAllCopiesAI(myRoot)
 	local mp = myRoot.Position
 
 	local candidates = {}
-
-	-- 1) كل اللاعبين وشخصياتهم
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= lp and p.Character then
+		if p ~= lp and p.Character and isRealCharacterModel(p.Character, p) then
 			table.insert(candidates, { plr = p, mdl = p.Character })
 		end
 	end
 
-	-- 2) كل النماذج والنسخ الموجودة في workspace (بما فيهم المكررين والروبوتات والحراس والمدنيين)
 	for _, obj in ipairs(workspace:GetDescendants()) do
-		if isAnyCharacterCopy(obj) then
+		if obj:IsA("Model") and isRealCharacterModel(obj, nil) then
 			table.insert(candidates, { plr = nil, mdl = obj })
 		end
 	end
@@ -292,14 +379,14 @@ local function scanAllCopiesAI(myRoot)
 		local item = candidates[i]
 		local mdl = item.mdl
 		local plr = item.plr
-		local anchor = findAnchor(mdl)
-		local role = aiFullClassify(plr, mdl)
+		local anchor = findCharacterAnchor(mdl)
+		local role = aiSmartRole(plr, mdl)
 		local enabled, color, roleLabel = roleVisuals(role)
 		local dist = anchor and (anchor.Position - mp).Magnitude or math.huge
 
 		if enabled and anchor and (dist <= mode.range) then
 			shown = shown + 1
-			createSingleCopyHL(mdl, color)
+			createCopyHighlight(mdl, color)
 
 			local delta = anchor.Position - mp
 			local fd = Vector3.new(delta.X, 0, delta.Z)
@@ -309,13 +396,13 @@ local function scanAllCopiesAI(myRoot)
 			if dist <= 50 then
 				triggerAlert(roleLabel, (plr and (plr.DisplayName or plr.Name)) or mdl.Name, dist, behind)
 			end
-			createSingleCopyDot(fd, fl, fr, dist, color, behind)
+			createCopyRadarDot(fd, fl, fr, dist, color, behind)
 		end
 	end
 
 	st.totalShown = shown
 	if not cfg.moving then
-		setStatus("رصد الكل")
+		setStatus("شخصيات فقط")
 	end
 end
 
@@ -457,14 +544,97 @@ local function removeRealismAndJunk()
 	setStatus("شال الواقعية والعشب (" .. tostring(removed) .. ")")
 end
 
+local Actions = {
+	cycleRange = function()
+		cfg.mIdx = (cfg.mIdx % #Modes) + 1
+		syncMainButtons()
+		setStatus("اختصار: تبديل النطاق")
+	end,
+	toggleGuard = function()
+		cfg.g = not cfg.g
+		syncMainButtons()
+		setStatus("اختصار: الحراس")
+	end,
+	toggleCop = function()
+		cfg.p = not cfg.p
+		syncMainButtons()
+		setStatus("اختصار: الشرطة")
+	end,
+	toggleCiv = function()
+		cfg.v = not cfg.v
+		syncMainButtons()
+		setStatus("اختصار: المدنيين")
+	end,
+	runMove = function()
+		task.spawn(runGradualMove)
+	end,
+	toggleRec = function()
+		cfg.rec = not cfg.rec
+		syncMainButtons()
+		setStatus("اختصار: تسجيل المسار")
+	end,
+	clearPts = function()
+		stopMove()
+		local r = getMyRoot()
+		st.pts = r and { r.Position } or {}
+		setStatus("اختصار: حذف المسار")
+	end,
+	cleanLag = function()
+		task.spawn(removeRealismAndJunk)
+	end,
+	cycleSpeed = function()
+		cfg.spd = (cfg.spd == 22) and 28 or ((cfg.spd == 28) and 16 or 22)
+		syncMainButtons()
+		setStatus("اختصار: السرعة")
+	end
+}
+
+local function makeDraggable(frame)
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	frame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput and dragStart and startPos then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
 local function buildUI()
 	local pg = getPlayerGui()
 	if not pg then return end
-	local old = pg:FindFirstChild("FullAI_EveryCopyUI")
+	local old = pg:FindFirstChild("SmartAI_NoItemsUI")
 	if old then pcall(function() old:Destroy() end) end
 
 	local sg = Instance.new("ScreenGui")
-	sg.Name = "FullAI_EveryCopyUI"
+	sg.Name = "SmartAI_NoItemsUI"
 	sg.ResetOnSpawn = false
 	sg.Parent = pg
 	st.gui = sg
@@ -496,67 +666,89 @@ local function buildUI()
 	tog.Parent = sg
 
 	local win = Instance.new("Frame")
-	win.Size = UDim2.new(0, 228, 0, 326)
-	win.Position = UDim2.new(0.5, -114, 0.18, 0)
+	win.Size = UDim2.new(0, 228, 0, 354)
+	win.Position = UDim2.new(0.5, -114, 0.16, 0)
 	win.BackgroundColor3 = Color3.fromRGB(18, 20, 30)
 	win.BorderSizePixel = 0
 	win.Parent = sg
 	st.win = win
+	makeDraggable(win)
 
 	tog.MouseButton1Click:Connect(function()
 		win.Visible = not win.Visible
 	end)
 
-	local rBtn
-	rBtn = mkBtn(win, Modes[cfg.mIdx].name, Color3.fromRGB(38, 138, 86), 6, function()
-		cfg.mIdx = (cfg.mIdx % #Modes) + 1
-		local md = Modes[cfg.mIdx]
-		rBtn.Text = md.name
-		rBtn.BackgroundColor3 = (cfg.mIdx == 1) and Color3.fromRGB(38, 138, 86)
-			or ((cfg.mIdx == 2) and Color3.fromRGB(175, 135, 25) or Color3.fromRGB(175, 45, 55))
+	local scWin = Instance.new("Frame")
+	scWin.Size = UDim2.new(0, 214, 0, 292)
+	scWin.Position = UDim2.new(0.72, 0, 0.16, 0)
+	scWin.BackgroundColor3 = Color3.fromRGB(22, 25, 38)
+	scWin.BorderSizePixel = 0
+	scWin.Visible = true
+	scWin.Parent = sg
+	st.scWin = scWin
+	makeDraggable(scWin)
+
+	local scTitle = Instance.new("TextLabel")
+	scTitle.Size = UDim2.new(1, -34, 0, 22)
+	scTitle.Position = UDim2.new(0, 5, 0, 4)
+	scTitle.BackgroundTransparency = 1
+	scTitle.Text = "اختصارات عائمة (اسحب)"
+	scTitle.TextColor3 = Color3.fromRGB(165, 215, 255)
+	scTitle.Font = Enum.Font.SourceSansBold
+	scTitle.TextSize = 13
+	scTitle.TextXAlignment = Enum.TextXAlignment.Left
+	scTitle.Parent = scWin
+
+	local scClose = Instance.new("TextButton")
+	scClose.Size = UDim2.new(0, 22, 0, 20)
+	scClose.Position = UDim2.new(1, -26, 0, 5)
+	scClose.BackgroundColor3 = Color3.fromRGB(145, 55, 65)
+	scClose.BorderSizePixel = 0
+	scClose.Text = "X"
+	scClose.TextColor3 = Color3.fromRGB(255, 255, 255)
+	scClose.Font = Enum.Font.SourceSansBold
+	scClose.TextSize = 12
+	scClose.Parent = scWin
+	scClose.MouseButton1Click:Connect(function()
+		scWin.Visible = false
 	end)
 
-	mkBtn(win, "حراس (أصفر): مفعل", Color3.fromRGB(165, 130, 20), 35, function(b)
-		cfg.g = not cfg.g
-		b.Text = cfg.g and "حراس (أصفر): مفعل" or "حراس (أصفر): مطفأ"
-	end)
-	mkBtn(win, "شرطة (أحمر): مفعل", Color3.fromRGB(175, 45, 55), 64, function(b)
-		cfg.p = not cfg.p
-		b.Text = cfg.p and "شرطة (أحمر): مفعل" or "شرطة (أحمر): مطفأ"
-	end)
-	mkBtn(win, "مدنيين (أخضر): مفعل", Color3.fromRGB(35, 145, 75), 93, function(b)
-		cfg.v = not cfg.v
-		b.Text = cfg.v and "مدنيين (أخضر): مفعل" or "مدنيين (أخضر): مطفأ"
-	end)
+	local shortcutsList = {
+		{ "[F1] تبديل النطاق", Color3.fromRGB(38, 138, 86), Actions.cycleRange },
+		{ "[F2] حراس (أصفر)", Color3.fromRGB(165, 130, 20), Actions.toggleGuard },
+		{ "[F3] شرطة (أحمر)", Color3.fromRGB(175, 45, 55), Actions.toggleCop },
+		{ "[F4] مدنيين (أخضر)", Color3.fromRGB(35, 145, 75), Actions.toggleCiv },
+		{ "[R] تنقل تدريجي", Color3.fromRGB(45, 95, 180), Actions.runMove },
+		{ "[T] تسجيل المسار", Color3.fromRGB(38, 120, 135), Actions.toggleRec },
+		{ "[X] حذف المسار", Color3.fromRGB(145, 55, 65), Actions.clearPts },
+		{ "[L] حذف الواقعية والعشب", Color3.fromRGB(65, 95, 165), Actions.cleanLag },
+		{ "[V] سرعة تدريجية", Color3.fromRGB(48, 88, 165), Actions.cycleSpeed }
+	}
 
-	st.moveBtn = mkBtn(win, "تنقل تدريجي", Color3.fromRGB(45, 95, 180), 124, function()
-		task.spawn(runGradualMove)
-	end)
+	for idx, item in ipairs(shortcutsList) do
+		mkBtn(scWin, item[1], item[2], 28 + (idx - 1) * 28, function()
+			item[3]()
+		end)
+	end
 
-	mkBtn(win, "تسجيل المسار: مفعل", Color3.fromRGB(38, 138, 86), 153, function(b)
-		cfg.rec = not cfg.rec
-		b.Text = cfg.rec and "تسجيل المسار: مفعل" or "تسجيل المسار: مطفأ"
-	end)
+	st.rangeBtn = mkBtn(win, Modes[cfg.mIdx].name, Color3.fromRGB(38, 138, 86), 6, Actions.cycleRange)
+	st.guardBtn = mkBtn(win, "حراس (أصفر): مفعل", Color3.fromRGB(165, 130, 20), 35, Actions.toggleGuard)
+	st.copBtn = mkBtn(win, "شرطة (أحمر): مفعل", Color3.fromRGB(175, 45, 55), 64, Actions.toggleCop)
+	st.civBtn = mkBtn(win, "مدنيين (أخضر): مفعل", Color3.fromRGB(35, 145, 75), 93, Actions.toggleCiv)
 
-	mkBtn(win, "حذف المسار", Color3.fromRGB(145, 55, 65), 182, function()
-		stopMove()
-		local r = getMyRoot()
-		st.pts = r and { r.Position } or {}
-		setStatus("تم حذف المسار")
-	end)
+	st.moveBtn = mkBtn(win, "تنقل تدريجي", Color3.fromRGB(45, 95, 180), 124, Actions.runMove)
+	st.recBtn = mkBtn(win, "تسجيل المسار: مفعل", Color3.fromRGB(38, 138, 86), 153, Actions.toggleRec)
+	mkBtn(win, "حذف المسار", Color3.fromRGB(145, 55, 65), 182, Actions.clearPts)
+	mkBtn(win, "حذف الواقعية والعشب", Color3.fromRGB(65, 95, 165), 211, Actions.cleanLag)
+	st.spdBtn = mkBtn(win, "سرعة: " .. cfg.spd, Color3.fromRGB(48, 88, 165), 240, Actions.cycleSpeed)
 
-	mkBtn(win, "حذف الواقعية والعشب واللاق", Color3.fromRGB(65, 95, 165), 211, function()
-		task.spawn(removeRealismAndJunk)
-	end)
-
-	mkBtn(win, "سرعة: " .. cfg.spd, Color3.fromRGB(48, 88, 165), 240, function(b)
-		cfg.spd = (cfg.spd == 22) and 28 or ((cfg.spd == 28) and 16 or 22)
-		b.Text = "سرعة: " .. cfg.spd
+	mkBtn(win, "إظهار/إخفاء الاختصارات", Color3.fromRGB(85, 55, 155), 269, function()
+		scWin.Visible = not scWin.Visible
 	end)
 
 	st.lbl = Instance.new("TextLabel")
 	st.lbl.Size = UDim2.new(1, -10, 0, 46)
-	st.lbl.Position = UDim2.new(0, 5, 0, 272)
+	st.lbl.Position = UDim2.new(0, 5, 0, 300)
 	st.lbl.BackgroundTransparency = 1
 	st.lbl.Text = "شغال"
 	st.lbl.TextColor3 = Color3.fromRGB(205, 220, 240)
@@ -572,6 +764,7 @@ local function buildUI()
 	st.radar.BorderSizePixel = 0
 	st.radar.ZIndex = 12
 	st.radar.Parent = sg
+	makeDraggable(st.radar)
 
 	local me = Instance.new("Frame")
 	me.Size = UDim2.new(0, 7, 0, 7)
@@ -652,6 +845,21 @@ local function buildUI()
 	st.alertTxt.Parent = st.alert
 end
 
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	local k = input.KeyCode
+	if k == Enum.KeyCode.F1 then Actions.cycleRange()
+	elseif k == Enum.KeyCode.F2 then Actions.toggleGuard()
+	elseif k == Enum.KeyCode.F3 then Actions.toggleCop()
+	elseif k == Enum.KeyCode.F4 then Actions.toggleCiv()
+	elseif k == Enum.KeyCode.R then Actions.runMove()
+	elseif k == Enum.KeyCode.T then Actions.toggleRec()
+	elseif k == Enum.KeyCode.X then Actions.clearPts()
+	elseif k == Enum.KeyCode.L then Actions.cleanLag()
+	elseif k == Enum.KeyCode.V then Actions.cycleSpeed()
+	end
+end)
+
 task.spawn(function()
 	pcall(buildUI)
 end)
@@ -675,6 +883,6 @@ RunService.Heartbeat:Connect(function()
 	local md = Modes[cfg.mIdx] or Modes[1]
 	if (now - cfg.lastS) >= md.interval then
 		cfg.lastS = now
-		pcall(function() scanAllCopiesAI(r) end)
+		pcall(function() scanCharactersAI(r) end)
 	end
 end)
