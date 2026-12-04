@@ -1,5 +1,7 @@
 -- ============================================================================
--- [[ GRADUAL BACKTRACK + SPEED + AI LOW-SPEED MONITOR + PATH RECORDER ]]
+-- [[ AI PATH MONITOR - ANTI-MESS TRAIL + NO BIG DOTS + GRADUAL RETURN ]]
+-- Monitors trail points with AI to prevent mess/jumps/loops, removes big
+-- visual dots, clears spin clutter, and returns gradually with AI low-speed.
 -- ============================================================================
 
 local Players = game:GetService("Players")
@@ -10,20 +12,32 @@ local LocalPlayer = Players.LocalPlayer
 
 local Config = {
     Enabled           = true,
-    RecordingEnabled  = true,  -- تشغيل/إيقاف تسجيل المسار
-    ShowTrailVisuals  = true,
+    RecordingEnabled  = true,
+    ShowTrailVisuals  = false, -- إزالة النقاط الكبار التي تظهر في العالم
     ShowBigBanner     = true,
-    RecordStepDist    = 4.5,
-    MaxTrailPoints    = 240,
+    RecordStepDist    = 4.6,
+    MaxTrailPoints    = 220,
 
-    -- ملفات السرعة (بالخطوة والتأخير المتدرج)
+    -- إعدادات ذكاء اصطناعي مراقبة المسار ومنع الخربطة
+    AIPathMonitorOn   = true,
+    MaxStepJumpDist   = 22.0,  -- منع أي قفزة شاذة تخربط المسار
+    MaxHeightDiff     = 14.0,  -- منع تذبذب الارتفاع المفاجئ بالمسار
+    MinAngleChangeRad = 0.06,  -- تصفية الاهتزازات الدقيقة بلا فائدة
+
+    -- إعدادات كشف وحذف الدوران وبدء مسار جديد
+    AntiSpinOn        = true,
+    SpinWindowSec     = 2.4,
+    SpinAccumTurnRad  = 4.6,
+    SpinClusterRadius = 11.0,
+
+    -- ملفات السرعة
     SpeedProfiles = {
         Low    = { label = "ناصية (آمنة)", stepDist = 2.4, stepDelay = 0.095, walkSpeed = 16 },
         Normal = { label = "متوسطة",       stepDist = 3.8, stepDelay = 0.068, walkSpeed = 20 },
         Fast   = { label = "سريعة",        stepDist = 5.0, stepDelay = 0.050, walkSpeed = 24 }
     },
 
-    -- إعدادات ذكاء اصطناعي مراقبة الخطر
+    -- مراقبة الذكاء الاصطناعي للخطر
     AIMonitorOn       = true,
     ThreatScanRadius  = 36,
     FrameSpikeSec     = 0.085,
@@ -32,8 +46,12 @@ local Config = {
 }
 
 local State = {
-    trailPoints      = {}, -- المسار النشط { pos = Vector3, dot = Part? }
-    savedRoute       = {}, -- نسخة محفوظة من المسار المسجل { Vector3 }
+    trailPoints      = {}, -- { pos = Vector3, dot = Part? }
+    savedRoute       = {}, -- { Vector3 }
+    turnSamples      = {}, -- { t = number, dYaw = number, pos = Vector3 }
+    lastYaw          = nil,
+    spinsClearedCnt  = 0,
+    messFilteredCnt  = 0,
     selectedSpeed    = "Normal",
     effectiveSpeed   = "Normal",
     aiThreatScore    = 0,
@@ -45,7 +63,7 @@ local State = {
     lastRecordClock  = 0,
     lastThreatScan   = 0,
     progressPercent  = 0,
-    statusNote       = "جاهز — التسجيل مفعل، تحرك لرسم مسارك"
+    statusNote       = "جاهز — AI يراقب المسار بدون نقاط كبار"
 }
 
 local UI = {
@@ -54,6 +72,8 @@ local UI = {
     win         = nil,
     returnBtn   = nil,
     recordBtn   = nil,
+    pathAIBtn   = nil,
+    antiSpinBtn = nil,
     saveRouteBtn= nil,
     replayBtn   = nil,
     speedBtn    = nil,
@@ -99,12 +119,11 @@ local function updateStatusText(msg)
     local prof = getActiveProfile()
     if UI.statusLbl and UI.statusLbl.Parent then
         UI.statusLbl.Text = string.format(
-            "%s | السرعة: %s | خطر AI: %d%% | مسجل: %d | محفوظ: %d",
+            "%s | السرعة: %s | خربطة مفلترة: %d | نقاط: %d",
             State.statusNote,
             prof.label,
-            State.aiThreatScore,
-            #State.trailPoints,
-            #State.savedRoute
+            State.messFilteredCnt,
+            #State.trailPoints
         )
     end
 end
@@ -265,17 +284,16 @@ local function syncReturnButtons()
     end
 end
 
-local function makeDot(pos, idx, colorOverride)
+local function makeDot(pos)
     if not Config.ShowTrailVisuals then
         return nil
     end
     local d = Instance.new("Part")
-    d.Name = "RecordedTrailPt_" .. tostring(idx)
-    d.Size = Vector3.new(0.9, 0.9, 0.9)
+    d.Size = Vector3.new(0.45, 0.45, 0.45)
     d.Shape = Enum.PartType.Ball
     d.Material = Enum.Material.Neon
-    d.Color = colorOverride or Color3.fromRGB(95, 195, 255)
-    d.Transparency = 0.25
+    d.Color = Color3.fromRGB(95, 195, 255)
+    d.Transparency = 0.45
     d.Anchored = true
     d.CanCollide = false
     d.CanQuery = false
@@ -285,7 +303,7 @@ local function makeDot(pos, idx, colorOverride)
     return d
 end
 
-local function clearTrail()
+local function clearTrail(silent)
     for i = #State.trailPoints, 1, -1 do
         local pt = State.trailPoints[i]
         if pt and pt.dot and pt.dot.Parent then
@@ -293,33 +311,148 @@ local function clearTrail()
         end
         State.trailPoints[i] = nil
     end
-    updateStatusText("تم تصفير المسار المسجل")
+    if not silent then
+        updateStatusText("تم تصفير المسار")
+    end
 end
 
--- ميزة حفظ المسار المسجل للرجوع أو إعادة التشغيل لاحقاً
+-- فحص ذكاء اصطناعي لمراقبة المسار ومنع أي خربطة أو قفزة أو تقاطع حاد
+local function isCleanPathCandidate(newPos)
+    if not Config.AIPathMonitorOn then
+        return true
+    end
+
+    local n = #State.trailPoints
+    if n == 0 then
+        return true
+    end
+
+    local lastPt = State.trailPoints[n].pos
+    local dist = (newPos - lastPt).Magnitude
+    local heightDiff = math.abs(newPos.Y - lastPt.Y)
+
+    -- رفض القفزات الفجائية أو التذبذب الحاد بالارتفاع اللي يسبب خربطة بالمسار
+    if dist > Config.MaxStepJumpDist or heightDiff > Config.MaxHeightDiff then
+        State.messFilteredCnt += 1
+        return false
+    end
+
+    -- فحص زاوية الانعطاف حتى لا يصير خربطة أو ارتداد حاد بين 3 نقاط متتالية
+    if n >= 2 then
+        local prevPt = State.trailPoints[n - 1].pos
+        local v1 = lastPt - prevPt
+        local v2 = newPos - lastPt
+        if v1.Magnitude > 0.2 and v2.Magnitude > 0.2 then
+            local dot = math.clamp(v1.Unit:Dot(v2.Unit), -1, 1)
+            -- إذا كان الانعطاف حاد جداً (أكثر من ~135 درجة ذهاباً وإياباً بنفس اللحظة) نفلتره
+            if dot < -0.70 then
+                State.messFilteredCnt += 1
+                return false
+            end
+        end
+    end
+
+    return true
+end
+
+local function resetSpinAndStartNewTrail(currentPos)
+    State.spinsClearedCnt += 1
+    State.turnSamples = {}
+
+    for i = #State.trailPoints, 1, -1 do
+        local pt = State.trailPoints[i]
+        if pt and (pt.pos - currentPos).Magnitude <= Config.SpinClusterRadius then
+            if pt.dot and pt.dot.Parent then
+                pcall(function() pt.dot:Destroy() end)
+            end
+            table.remove(State.trailPoints, i)
+        end
+    end
+
+    table.insert(State.trailPoints, {
+        pos = currentPos,
+        dot = makeDot(currentPos)
+    })
+
+    updateStatusText("🔄 تم حذف الدوران وبدء مسار جديد مرتب")
+end
+
+local function detectAndClearSpin(root)
+    if not Config.AntiSpinOn or State.isReturning or not root then
+        return
+    end
+
+    local now = os.clock()
+    local pos = root.Position
+    local _, yaw = root.CFrame:ToOrientation()
+
+    if State.lastYaw == nil then
+        State.lastYaw = yaw
+    end
+
+    local diff = yaw - State.lastYaw
+    while diff > math.pi do
+        diff -= (math.pi * 2)
+    end
+    while diff < -math.pi do
+        diff += (math.pi * 2)
+    end
+    State.lastYaw = yaw
+
+    table.insert(State.turnSamples, {
+        t = now,
+        dYaw = math.abs(diff),
+        pos = pos
+    })
+
+    while #State.turnSamples > 0 and (now - State.turnSamples[1].t) > Config.SpinWindowSec do
+        table.remove(State.turnSamples, 1)
+    end
+
+    if #State.turnSamples < 4 then
+        return
+    end
+
+    local totalTurn = 0
+    local minX, maxX = pos.X, pos.X
+    local minZ, maxZ = pos.Z, pos.Z
+
+    for _, item in ipairs(State.turnSamples) do
+        totalTurn += item.dYaw
+        if item.pos.X < minX then minX = item.pos.X end
+        if item.pos.X > maxX then maxX = item.pos.X end
+        if item.pos.Z < minZ then minZ = item.pos.Z end
+        if item.pos.Z > maxZ then maxZ = item.pos.Z end
+    end
+
+    local spread = math.hypot(maxX - minX, maxZ - minZ)
+    if totalTurn >= Config.SpinAccumTurnRad and spread <= (Config.SpinClusterRadius * 1.4) then
+        resetSpinAndStartNewTrail(pos)
+    end
+end
+
 local function saveRecordedRoute()
     if #State.trailPoints == 0 then
-        updateStatusText("لا يوجد مسار مسجل لحفظه")
+        updateStatusText("لا يوجد مسار لحفظه")
         return
     end
     State.savedRoute = {}
     for _, pt in ipairs(State.trailPoints) do
         table.insert(State.savedRoute, pt.pos)
     end
-    updateStatusText("💾 تم حفظ المسار المسجل (" .. tostring(#State.savedRoute) .. " نقطة)")
+    updateStatusText("💾 تم حفظ المسار (" .. tostring(#State.savedRoute) .. " نقطة)")
 end
 
--- تحميل المسار المحفوظ إلى المسار النشط
 local function loadSavedRouteToTrail()
     if #State.savedRoute == 0 then
         updateStatusText("لا يوجد مسار محفوظ")
         return false
     end
-    clearTrail()
-    for i, pos in ipairs(State.savedRoute) do
+    clearTrail(true)
+    for _, pos in ipairs(State.savedRoute) do
         table.insert(State.trailPoints, {
             pos = pos,
-            dot = makeDot(pos, i, Color3.fromRGB(115, 225, 165))
+            dot = makeDot(pos)
         })
     end
     updateStatusText("📂 تم تحميل المسار المحفوظ (" .. tostring(#State.trailPoints) .. " نقطة)")
@@ -345,23 +478,28 @@ local function recordTrailStep()
     local lastPt = State.trailPoints[#State.trailPoints]
 
     if not lastPt then
-        table.insert(State.trailPoints, { pos = pos, dot = makeDot(pos, 1) })
-        updateStatusText("⏺️ جاري تسجيل مسارك")
+        table.insert(State.trailPoints, { pos = pos, dot = makeDot(pos) })
+        updateStatusText("⏺️ مسار نظيف يراقبه AI")
         return
     end
 
     if (pos - lastPt.pos).Magnitude >= Config.RecordStepDist then
+        if not isCleanPathCandidate(pos) then
+            return
+        end
+
         if #State.trailPoints >= Config.MaxTrailPoints then
             local first = table.remove(State.trailPoints, 1)
             if first and first.dot and first.dot.Parent then
                 pcall(function() first.dot:Destroy() end)
             end
         end
+
         table.insert(State.trailPoints, {
             pos = pos,
-            dot = makeDot(pos, #State.trailPoints + 1)
+            dot = makeDot(pos)
         })
-        updateStatusText("⏺️ جاري تسجيل مسارك")
+        updateStatusText("⏺️ مسار نظيف يراقبه AI")
     end
 end
 
@@ -384,7 +522,6 @@ local function stopGradualReturn(msg)
     end
 end
 
--- رجوع تدريجي خطوة بخطوة من آخر نقطة إلى بداية المسار المسجل
 local function executeGradualReturn()
     local _, hum, root = getRig()
     if not hum or not root then
@@ -398,7 +535,7 @@ local function executeGradualReturn()
 
     local totalPts = #State.trailPoints
     if totalPts == 0 then
-        updateStatusText("سجّل مساراً أولاً حتى تگدر ترجع عبره")
+        updateStatusText("تحرك أولاً حتى يتكون مسار للرجوع")
         return
     end
 
@@ -419,8 +556,8 @@ local function executeGradualReturn()
     end)
 
     syncReturnButtons()
-    setBanner(true, 0, "بدء الرجوع التدريجي عبر المسار...")
-    updateStatusText("رجوع تدريجي عبر المسار المسجل...")
+    setBanner(true, 0, "بدء الرجوع التدريجي...")
+    updateStatusText("رجوع تدريجي عبر المسار...")
 
     for idx = totalPts, 1, -1 do
         if State.cancelFlag or State.activeSession ~= sessionId then
@@ -496,7 +633,7 @@ local function executeGradualReturn()
             endHum:ChangeState(Enum.HumanoidStateType.Running)
         end)
         setBanner(true, 100, "اكتمل الرجوع التدريجي (100%) ✅")
-        updateStatusText("اكتمل الرجوع التدريجي عبر المسار بنجاح ✅")
+        updateStatusText("اكتمل الرجوع التدريجي بنجاح ✅")
     end
 
     task.delay(0.55, function()
@@ -529,12 +666,12 @@ local function cycleSpeedProfile()
 end
 
 local function buildUI()
-    if CoreGui:FindFirstChild("GradualBacktrackAIUI") then
-        CoreGui.GradualBacktrackAIUI:Destroy()
+    if CoreGui:FindFirstChild("AIPathMonitorUI") then
+        CoreGui.AIPathMonitorUI:Destroy()
     end
 
     local sg = Instance.new("ScreenGui")
-    sg.Name = "GradualBacktrackAIUI"
+    sg.Name = "AIPathMonitorUI"
     sg.ResetOnSpawn = false
     sg.Parent = CoreGui
     UI.gui = sg
@@ -575,7 +712,7 @@ local function buildUI()
     bPct.Font = Enum.Font.GothamBlack
     bPct.TextSize = 18
     bPct.TextXAlignment = Enum.TextXAlignment.Right
-    bTitle.ZIndex = 21
+    bPct.ZIndex = 21
     bPct.Parent = banner
 
     local bBg = Instance.new("Frame")
@@ -645,8 +782,8 @@ local function buildUI()
     Instance.new("UICorner", openBtn).CornerRadius = UDim.new(1, 0)
 
     local win = Instance.new("Frame")
-    win.Size = UDim2.new(0, 320, 0, 415)
-    win.Position = UDim2.new(0.5, -160, 0.13, 0)
+    win.Size = UDim2.new(0, 325, 0, 485)
+    win.Position = UDim2.new(0.5, -162.5, 0.10, 0)
     win.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
     win.Active = true
     win.Draggable = true
@@ -671,12 +808,12 @@ local function buildUI()
 
     local function mkBtn(txt, col, fn)
         local b = Instance.new("TextButton")
-        b.Size = UDim2.new(1, 0, 0, 35)
+        b.Size = UDim2.new(1, 0, 0, 34)
         b.BackgroundColor3 = col
         b.Text = txt
         b.TextColor3 = Color3.fromRGB(255, 255, 255)
         b.Font = Enum.Font.GothamSemibold
-        b.TextSize = 12
+        b.TextSize = 11.5
         b.Parent = win
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
         b.MouseButton1Click:Connect(function()
@@ -685,10 +822,29 @@ local function buildUI()
         return b
     end
 
+    UI.pathAIBtn = mkBtn("🧭 AI مراقبة المسار (منع الخربطة) : مفعل ✅", Color3.fromRGB(38, 138, 86), function(b)
+        Config.AIPathMonitorOn = not Config.AIPathMonitorOn
+        b.Text = Config.AIPathMonitorOn
+            and "🧭 AI مراقبة المسار (منع الخربطة) : مفعل ✅"
+            or "🧭 AI مراقبة المسار (منع الخربطة) : مطفأ ❌"
+        b.BackgroundColor3 = Config.AIPathMonitorOn
+            and Color3.fromRGB(38, 138, 86)
+            or Color3.fromRGB(50, 50, 68)
+    end)
+
+    UI.antiSpinBtn = mkBtn("🔄 حذف الدوران وبدء مسار جديد : مفعل ✅", Color3.fromRGB(38, 138, 86), function(b)
+        Config.AntiSpinOn = not Config.AntiSpinOn
+        b.Text = Config.AntiSpinOn
+            and "🔄 حذف الدوران وبدء مسار جديد : مفعل ✅"
+            or "🔄 حذف الدوران وبدء مسار جديد : مطفأ ❌"
+        b.BackgroundColor3 = Config.AntiSpinOn
+            and Color3.fromRGB(38, 138, 86)
+            or Color3.fromRGB(50, 50, 68)
+    end)
+
     UI.recordBtn = mkBtn("⏺️ تسجيل المسار : جاري التسجيل ✅", Color3.fromRGB(38, 138, 86), function()
         Config.RecordingEnabled = not Config.RecordingEnabled
         syncRecordButton()
-        updateStatusText(Config.RecordingEnabled and "تم تفعيل تسجيل المسار" or "تم إيقاف تسجيل المسار")
     end)
 
     UI.saveRouteBtn = mkBtn("💾 حفظ المسار المسجل", Color3.fromRGB(65, 115, 200), function()
@@ -715,12 +871,11 @@ local function buildUI()
         b.BackgroundColor3 = Config.AIMonitorOn
             and Color3.fromRGB(38, 138, 86)
             or Color3.fromRGB(50, 50, 68)
-        updateStatusText(Config.AIMonitorOn and "تم تفعيل مراقبة AI" or "تم إيقاف مراقبة AI")
     end)
 
     mkBtn("🧹 تصفير المسار", Color3.fromRGB(70, 78, 108), function()
         stopGradualReturn("تم تصفير المسار")
-        clearTrail()
+        clearTrail(false)
     end)
 
     mkBtn("🛑 إيقاف فوري", Color3.fromRGB(145, 55, 75), function()
@@ -728,7 +883,7 @@ local function buildUI()
     end)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, 0, 0, 52)
+    lbl.Size = UDim2.new(1, 0, 0, 48)
     lbl.BackgroundTransparency = 1
     lbl.Text = ""
     lbl.TextColor3 = Color3.fromRGB(195, 215, 240)
@@ -745,7 +900,9 @@ end
 
 LocalPlayer.CharacterAdded:Connect(function()
     stopGradualReturn("تم تحديث الشخصية")
-    clearTrail()
+    clearTrail(true)
+    State.turnSamples = {}
+    State.lastYaw = nil
 end)
 
 buildUI()
@@ -755,6 +912,7 @@ RunService.Heartbeat:Connect(function(dt)
     local _, hum, root = getRig()
     if hum and root then
         aiMonitorStep(dt, hum, root)
+        detectAndClearSpin(root)
         recordTrailStep()
     end
 end)
