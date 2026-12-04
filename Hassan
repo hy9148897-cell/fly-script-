@@ -10,9 +10,9 @@ if not lp then
 end
 
 local Modes = {
-	{ name = "نطاق: ضعيف (بلا لاق)",  range = 100,  interval = 0.35, loadN = 0 },
-	{ name = "نطاق: متوسط (لاق خفيف)", range = 350,  interval = 0.14, loadN = 90 },
-	{ name = "نطاق: قوي (لاق قوي)",   range = 1200, interval = 0.04, loadN = 850 }
+	{ name = "ضعيف (بلا لاق)",  range = 100,  interval = 0.35, loadN = 0 },
+	{ name = "متوسط (لاق خفيف)", range = 350,  interval = 0.14, loadN = 90 },
+	{ name = "قوي (لاق قوي)",   range = 1200, interval = 0.04, loadN = 850 }
 }
 
 local cfg = {
@@ -42,7 +42,7 @@ local st = {
 	gui = nil,
 	win = nil,
 	scWin = nil,
-	lbl = nil,
+	statusLbl = nil,
 	moveBtn = nil,
 	rangeBtn = nil,
 	guardBtn = nil,
@@ -54,8 +54,11 @@ local st = {
 	pct = nil,
 	fill = nil,
 	alert = nil,
-	alertTxt = nil,
-	radar = nil
+	alertTitle = nil,
+	alertSub = nil,
+	radar = nil,
+	tabPages = {},
+	tabButtons = {}
 }
 
 local function getPlayerGui()
@@ -68,7 +71,6 @@ local function getPlayerGui()
 	return ok and waited or nil
 end
 
--- التحقق الصارم أن العنصر ليس أداة/أيتم/غرض/مبنى/مركبة
 local function isItemOrNonCharacter(obj)
 	if not obj then return true end
 	if obj:IsA("Tool") or obj:IsA("Accoutrement") or obj:IsA("BackpackItem") or obj:IsA("Folder") then
@@ -77,27 +79,22 @@ local function isItemOrNonCharacter(obj)
 	if lp and lp.Backpack and obj:IsDescendantOf(lp.Backpack) then
 		return true
 	end
-
-	-- إذا كان نموذجاً بداخل أداة أو أيتم أو حقيبة
 	local anc = obj.Parent
 	while anc and anc ~= workspace do
 		if anc:IsA("Tool") or anc:IsA("Accoutrement") then
 			return true
 		end
 		local an = string.lower(anc.Name)
-		if string.find(an, "item") or string.find(an, "items") or string.find(an, "weapon")
-			or string.find(an, "weapons") or string.find(an, "gun") or string.find(an, "guns")
-			or string.find(an, "tool") or string.find(an, "tools") or string.find(an, "loot")
-			or string.find(an, "drop") or string.find(an, "drops") or string.find(an, "pickup")
+		if string.find(an, "item") or string.find(an, "weapon") or string.find(an, "gun")
+			or string.find(an, "tool") or string.find(an, "loot") or string.find(an, "drop")
 			or string.find(an, "cash") or string.find(an, "money") or string.find(an, "bag")
 			or string.find(an, "safe") or string.find(an, "vault") or string.find(an, "door")
 			or string.find(an, "vehicle") or string.find(an, "car") or string.find(an, "shop")
-			or string.find(an, "prop") or string.find(an, "props") or string.find(an, "furniture") then
+			or string.find(an, "prop") then
 			return true
 		end
 		anc = anc.Parent
 	end
-
 	local n = string.lower(obj.Name)
 	local itemWords = {
 		"gun", "rifle", "pistol", "shotgun", "knife", "sword", "bat", "ammo",
@@ -114,7 +111,6 @@ local function isItemOrNonCharacter(obj)
 			return true
 		end
 	end
-
 	return false
 end
 
@@ -130,31 +126,25 @@ local function findCharacterAnchor(model)
 	return nil
 end
 
--- ذكاء اصطناعي للتأكد أن النموذج شخصية حقيقية (لاعب أو NPC أو حارس أو شرطي أو مدني) وليس أيتم
 local function isRealCharacterModel(model, plr)
 	if not model or not model:IsA("Model") or not model.Parent then return false end
 	if isItemOrNonCharacter(model) then return false end
 	if lp and lp.Character and (model == lp.Character or model:IsDescendantOf(lp.Character)) then
 		return false
 	end
-
 	if plr then
 		return findCharacterAnchor(model) ~= nil
 	end
-
 	local hum = model:FindFirstChildOfClass("Humanoid")
 	if hum then
 		if hum.Health <= 0 then return false end
 		return findCharacterAnchor(model) ~= nil
 	end
-
-	-- نموذج بدون Humanoid: يُقبل فقط إذا كان له Head و (Torso/UpperTorso/HumanoidRootPart) وليس أداة/غرض
 	local hasHead = model:FindFirstChild("Head") ~= nil
 	local hasBody = (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")) ~= nil
 	if hasHead and hasBody then
 		return findCharacterAnchor(model) ~= nil
 	end
-
 	return false
 end
 
@@ -167,32 +157,48 @@ local function getMyRoot()
 end
 
 local function setStatus(txt)
-	if st.lbl and st.lbl.Parent then
-		st.lbl.Text = tostring(txt) .. " | الكل:" .. tostring(st.totalShown) .. " | سرعة:" .. math.floor(cfg.curSpd) .. " | نقاط:" .. #st.pts
+	if st.statusLbl and st.statusLbl.Parent then
+		st.statusLbl.Text = tostring(txt) .. "  |  الكل: " .. tostring(st.totalShown) .. "  |  السرعة: " .. math.floor(cfg.curSpd) .. "  |  النقاط: " .. #st.pts
 	end
+end
+
+local function pushToast(title, sub)
+	if not st.alert or not st.alertTitle or not st.alertSub then return end
+	st.alertTitle.Text = tostring(title)
+	st.alertSub.Text = tostring(sub)
+	st.alert.Visible = true
+	task.delay(2.0, function()
+		if st.alert and (os.clock() - cfg.lastA) >= 1.9 then
+			st.alert.Visible = false
+		end
+	end)
 end
 
 local function syncMainButtons()
 	local md = Modes[cfg.mIdx] or Modes[1]
 	if st.rangeBtn then
 		st.rangeBtn.Text = md.name
-		st.rangeBtn.BackgroundColor3 = (cfg.mIdx == 1) and Color3.fromRGB(38, 138, 86)
-			or ((cfg.mIdx == 2) and Color3.fromRGB(175, 135, 25) or Color3.fromRGB(175, 45, 55))
+		st.rangeBtn.BackgroundColor3 = (cfg.mIdx == 1) and Color3.fromRGB(36, 128, 86)
+			or ((cfg.mIdx == 2) and Color3.fromRGB(168, 126, 28) or Color3.fromRGB(168, 48, 62))
 	end
 	if st.guardBtn then
-		st.guardBtn.Text = cfg.g and "حراس (أصفر): مفعل" or "حراس (أصفر): مطفأ"
+		st.guardBtn.Text = cfg.g and "مفعل" or "مطفأ"
+		st.guardBtn.BackgroundColor3 = cfg.g and Color3.fromRGB(165, 130, 25) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.copBtn then
-		st.copBtn.Text = cfg.p and "شرطة (أحمر): مفعل" or "شرطة (أحمر): مطفأ"
+		st.copBtn.Text = cfg.p and "مفعل" or "مطفأ"
+		st.copBtn.BackgroundColor3 = cfg.p and Color3.fromRGB(170, 48, 62) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.civBtn then
-		st.civBtn.Text = cfg.v and "مدنيين (أخضر): مفعل" or "مدنيين (أخضر): مطفأ"
+		st.civBtn.Text = cfg.v and "مفعل" or "مطفأ"
+		st.civBtn.BackgroundColor3 = cfg.v and Color3.fromRGB(36, 138, 76) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.recBtn then
-		st.recBtn.Text = cfg.rec and "تسجيل المسار: مفعل" or "تسجيل المسار: مطفأ"
+		st.recBtn.Text = cfg.rec and "مفعل" or "مطفأ"
+		st.recBtn.BackgroundColor3 = cfg.rec and Color3.fromRGB(36, 128, 86) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.spdBtn then
-		st.spdBtn.Text = "سرعة: " .. cfg.spd
+		st.spdBtn.Text = tostring(cfg.spd)
 	end
 end
 
@@ -212,17 +218,14 @@ local function clearAllRadarDots()
 	end
 end
 
--- ذكاء اصطناعي مطور لتصنيف الشخصيات بدقة بين حارس / شرطي / مدني
 local function aiSmartRole(plr, model)
 	local guardScore, copScore, civScore = 0, 0, 0
 	local parts = {}
-
 	if plr then
 		if plr.Team and plr.Team.Name then table.insert(parts, plr.Team.Name) end
 		if plr.Name then table.insert(parts, plr.Name) end
 		if plr.DisplayName then table.insert(parts, plr.DisplayName) end
 	end
-
 	if model then
 		table.insert(parts, model.Name)
 		local p, hops = model.Parent, 0
@@ -247,30 +250,22 @@ local function aiSmartRole(plr, model)
 			end
 		end
 	end
-
 	local txt = string.lower(table.concat(parts, " "))
-
-	-- إشارات الحراس (أصفر)
 	if string.find(txt, "guard") or string.find(txt, "bodyguard") or string.find(txt, "bouncer") then
 		guardScore = guardScore + 6
 	end
 	if string.find(txt, "sec") or string.find(txt, "حارس") or string.find(txt, "حراس") or string.find(txt, "امن") or string.find(txt, "أمن") then
 		guardScore = guardScore + 5
 	end
-
-	-- إشارات الشرطة (أحمر)
 	if string.find(txt, "police") or string.find(txt, "swat") or string.find(txt, "sheriff") then
 		copScore = copScore + 6
 	end
 	if string.find(txt, "cop") or string.find(txt, "officer") or string.find(txt, "شرط") or string.find(txt, "دور") then
 		copScore = copScore + 5
 	end
-
-	-- إشارات المدنيين (أخضر)
 	if string.find(txt, "civ") or string.find(txt, "citizen") or string.find(txt, "hostage") or string.find(txt, "مدن") or string.find(txt, "رهين") then
 		civScore = civScore + 5
 	end
-
 	if guardScore > copScore and guardScore >= 4 then return "g" end
 	if copScore > guardScore and copScore >= 4 then return "p" end
 	if civScore >= 4 then return "v" end
@@ -324,28 +319,19 @@ end
 
 local function triggerAlert(roleName, whoName, dist, behind)
 	local now = os.clock()
-	if (now - cfg.lastA) < 2.0 or not st.alert or not st.alertTxt then return end
+	if (now - cfg.lastA) < 2.0 then return end
 	cfg.lastA = now
-	st.alertTxt.Text = "تنبيه: " .. roleName .. " (" .. tostring(whoName) .. ") " .. (behind and "وراك" or "قريب") .. " " .. math.floor(dist) .. "m"
-	st.alert.Visible = true
-	task.delay(1.75, function()
-		if st.alert and (os.clock() - cfg.lastA) >= 1.7 then
-			st.alert.Visible = false
-		end
-	end)
+	pushToast("تنبيه اقتراب", roleName .. " (" .. tostring(whoName) .. ") " .. (behind and "وراك" or "قريب") .. " " .. math.floor(dist) .. "m")
 end
 
--- فحص شامل لكل الشخصيات والنسخ فقط (بدون الأيتمات نهائياً)
 local function scanCharactersAI(myRoot)
 	clearAllHighlights()
 	clearAllRadarDots()
-
 	local mode = Modes[cfg.mIdx] or Modes[1]
 	if not myRoot then
 		st.totalShown = 0
 		return
 	end
-
 	if mode.loadN > 0 then
 		local acc = 0
 		for i = 1, mode.loadN do
@@ -353,7 +339,6 @@ local function scanCharactersAI(myRoot)
 		end
 		if acc == 1e9 then warn(acc) end
 	end
-
 	local cam = workspace.CurrentCamera
 	local lk = (cam and cam.CFrame.LookVector) or myRoot.CFrame.LookVector
 	local fl = Vector3.new(lk.X, 0, lk.Z)
@@ -367,7 +352,6 @@ local function scanCharactersAI(myRoot)
 			table.insert(candidates, { plr = p, mdl = p.Character })
 		end
 	end
-
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Model") and isRealCharacterModel(obj, nil) then
 			table.insert(candidates, { plr = nil, mdl = obj })
@@ -383,16 +367,13 @@ local function scanCharactersAI(myRoot)
 		local role = aiSmartRole(plr, mdl)
 		local enabled, color, roleLabel = roleVisuals(role)
 		local dist = anchor and (anchor.Position - mp).Magnitude or math.huge
-
 		if enabled and anchor and (dist <= mode.range) then
 			shown = shown + 1
 			createCopyHighlight(mdl, color)
-
 			local delta = anchor.Position - mp
 			local fd = Vector3.new(delta.X, 0, delta.Z)
 			local ufd = (fd.Magnitude > 0.001) and fd.Unit or Vector3.new(0, 0, -1)
 			local behind = ufd:Dot(fl) < -0.15
-
 			if dist <= 50 then
 				triggerAlert(roleLabel, (plr and (plr.DisplayName or plr.Name)) or mdl.Name, dist, behind)
 			end
@@ -402,7 +383,7 @@ local function scanCharactersAI(myRoot)
 
 	st.totalShown = shown
 	if not cfg.moving then
-		setStatus("شخصيات فقط")
+		setStatus("الكشف شغال")
 	end
 end
 
@@ -429,8 +410,8 @@ local function stopMove()
 	cfg.sid = cfg.sid + 1
 	if st.banner then st.banner.Visible = false end
 	if st.moveBtn then
-		st.moveBtn.Text = "تنقل تدريجي"
-		st.moveBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 180)
+		st.moveBtn.Text = "تنقل"
+		st.moveBtn.BackgroundColor3 = Color3.fromRGB(45, 92, 175)
 	end
 end
 
@@ -446,13 +427,12 @@ local function runGradualMove()
 		setStatus("تحرك لتسجيل مسار")
 		return
 	end
-
 	cfg.sid = cfg.sid + 1
 	local sid = cfg.sid
 	cfg.moving = true
 	cfg.cancel = false
-	st.moveBtn.Text = "إيقاف التنقل"
-	st.moveBtn.BackgroundColor3 = Color3.fromRGB(165, 65, 75)
+	st.moveBtn.Text = "إيقاف"
+	st.moveBtn.BackgroundColor3 = Color3.fromRGB(165, 58, 72)
 	st.banner.Visible = true
 
 	local tot = #st.pts
@@ -491,7 +471,7 @@ local function runGradualMove()
 		st.pts = { st.pts[1] or er.Position }
 		st.pct.Text = "100%"
 		st.fill.Size = UDim2.new(1, 0, 1, 0)
-		setStatus("وصلت للبداية")
+		setStatus("وصلت للبداية ✅")
 	end
 
 	task.delay(0.45, function()
@@ -548,22 +528,22 @@ local Actions = {
 	cycleRange = function()
 		cfg.mIdx = (cfg.mIdx % #Modes) + 1
 		syncMainButtons()
-		setStatus("اختصار: تبديل النطاق")
+		setStatus("تبديل النطاق")
 	end,
 	toggleGuard = function()
 		cfg.g = not cfg.g
 		syncMainButtons()
-		setStatus("اختصار: الحراس")
+		setStatus("تبديل الحراس")
 	end,
 	toggleCop = function()
 		cfg.p = not cfg.p
 		syncMainButtons()
-		setStatus("اختصار: الشرطة")
+		setStatus("تبديل الشرطة")
 	end,
 	toggleCiv = function()
 		cfg.v = not cfg.v
 		syncMainButtons()
-		setStatus("اختصار: المدنيين")
+		setStatus("تبديل المدنيين")
 	end,
 	runMove = function()
 		task.spawn(runGradualMove)
@@ -571,13 +551,13 @@ local Actions = {
 	toggleRec = function()
 		cfg.rec = not cfg.rec
 		syncMainButtons()
-		setStatus("اختصار: تسجيل المسار")
+		setStatus("تبديل تسجيل المسار")
 	end,
 	clearPts = function()
 		stopMove()
 		local r = getMyRoot()
 		st.pts = r and { r.Position } or {}
-		setStatus("اختصار: حذف المسار")
+		setStatus("تم حذف المسار")
 	end,
 	cleanLag = function()
 		task.spawn(removeRealismAndJunk)
@@ -585,7 +565,7 @@ local Actions = {
 	cycleSpeed = function()
 		cfg.spd = (cfg.spd == 22) and 28 or ((cfg.spd == 28) and 16 or 22)
 		syncMainButtons()
-		setStatus("اختصار: السرعة")
+		setStatus("تبديل السرعة")
 	end
 }
 
@@ -627,262 +607,91 @@ local function makeDraggable(frame)
 	end)
 end
 
+local function selectTab(id)
+	for k, page in pairs(st.tabPages) do
+		page.Visible = (k == id)
+	end
+	for k, btn in pairs(st.tabButtons) do
+		if k == id then
+			btn.BackgroundColor3 = Color3.fromRGB(46, 56, 84)
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		else
+			btn.BackgroundColor3 = Color3.fromRGB(25, 30, 46)
+			btn.TextColor3 = Color3.fromRGB(162, 176, 204)
+		end
+	end
+end
+
 local function buildUI()
 	local pg = getPlayerGui()
 	if not pg then return end
-	local old = pg:FindFirstChild("SmartAI_NoItemsUI")
+	local old = pg:FindFirstChild("ExactStyleMenuUI")
 	if old then pcall(function() old:Destroy() end) end
 
 	local sg = Instance.new("ScreenGui")
-	sg.Name = "SmartAI_NoItemsUI"
+	sg.Name = "ExactStyleMenuUI"
 	sg.ResetOnSpawn = false
 	sg.Parent = pg
 	st.gui = sg
 
-	local function mkBtn(p, txt, col, y, fn)
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(1, -10, 0, 26)
-		b.Position = UDim2.new(0, 5, 0, y)
-		b.BackgroundColor3 = col
-		b.BorderSizePixel = 0
-		b.Text = txt
-		b.TextColor3 = Color3.fromRGB(255, 255, 255)
-		b.Font = Enum.Font.SourceSansBold
-		b.TextSize = 13
-		b.Parent = p
-		b.MouseButton1Click:Connect(function() fn(b) end)
-		return b
-	end
+	-- زر مصغّر عائم شبيه بزر HD بالصورة الثانية
+	local miniBtn = Instance.new("TextButton")
+	miniBtn.Size = UDim2.new(0, 42, 0, 42)
+	miniBtn.Position = UDim2.new(0.03, 0, 0.08, 0)
+	miniBtn.BackgroundColor3 = Color3.fromRGB(22, 26, 40)
+	miniBtn.BorderSizePixel = 0
+	miniBtn.Text = "HD"
+	miniBtn.TextColor3 = Color3.fromRGB(240, 246, 255)
+	miniBtn.Font = Enum.Font.SourceSansBold
+	miniBtn.TextSize = 15
+	miniBtn.Parent = sg
+	makeDraggable(miniBtn)
 
-	local tog = Instance.new("TextButton")
-	tog.Size = UDim2.new(0, 80, 0, 30)
-	tog.Position = UDim2.new(0.03, 0, 0.05, 0)
-	tog.BackgroundColor3 = Color3.fromRGB(32, 36, 54)
-	tog.BorderSizePixel = 0
-	tog.Text = "القائمة"
-	tog.TextColor3 = Color3.fromRGB(255, 255, 255)
-	tog.Font = Enum.Font.SourceSansBold
-	tog.TextSize = 14
-	tog.Parent = sg
-
+	-- القائمة الرئيسية بستايل داكن حديث مقسّم لعمودين مثل الصورة الثانية
 	local win = Instance.new("Frame")
-	win.Size = UDim2.new(0, 228, 0, 354)
-	win.Position = UDim2.new(0.5, -114, 0.16, 0)
-	win.BackgroundColor3 = Color3.fromRGB(18, 20, 30)
+	win.Size = UDim2.new(0, 440, 0, 286)
+	win.Position = UDim2.new(0.5, -220, 0.2, 0)
+	win.BackgroundColor3 = Color3.fromRGB(26, 31, 48)
 	win.BorderSizePixel = 0
 	win.Parent = sg
 	st.win = win
 	makeDraggable(win)
 
-	tog.MouseButton1Click:Connect(function()
-		win.Visible = not win.Visible
-	end)
+	-- شريط علوي (اسم اللاعب/الشارة + أزرار - و X)
+	local topBar = Instance.new("Frame")
+	topBar.Size = UDim2.new(1, 0, 0, 34)
+	topBar.BackgroundColor3 = Color3.fromRGB(30, 36, 56)
+	topBar.BorderSizePixel = 0
+	topBar.Parent = win
 
-	local scWin = Instance.new("Frame")
-	scWin.Size = UDim2.new(0, 214, 0, 292)
-	scWin.Position = UDim2.new(0.72, 0, 0.16, 0)
-	scWin.BackgroundColor3 = Color3.fromRGB(22, 25, 38)
-	scWin.BorderSizePixel = 0
-	scWin.Visible = true
-	scWin.Parent = sg
-	st.scWin = scWin
-	makeDraggable(scWin)
+	local badge = Instance.new("TextLabel")
+	badge.Size = UDim2.new(0, 28, 0, 22)
+	badge.Position = UDim2.new(0, 10, 0, 6)
+	badge.BackgroundColor3 = Color3.fromRGB(48, 88, 175)
+	badge.BorderSizePixel = 0
+	badge.Text = "AI"
+	badge.TextColor3 = Color3.fromRGB(255, 255, 255)
+	badge.Font = Enum.Font.SourceSansBold
+	badge.TextSize = 13
+	badge.Parent = topBar
 
-	local scTitle = Instance.new("TextLabel")
-	scTitle.Size = UDim2.new(1, -34, 0, 22)
-	scTitle.Position = UDim2.new(0, 5, 0, 4)
-	scTitle.BackgroundTransparency = 1
-	scTitle.Text = "اختصارات عائمة (اسحب)"
-	scTitle.TextColor3 = Color3.fromRGB(165, 215, 255)
-	scTitle.Font = Enum.Font.SourceSansBold
-	scTitle.TextSize = 13
-	scTitle.TextXAlignment = Enum.TextXAlignment.Left
-	scTitle.Parent = scWin
+	local headTitle = Instance.new("TextLabel")
+	headTitle.Size = UDim2.new(1, -120, 1, 0)
+	headTitle.Position = UDim2.new(0, 44, 0, 0)
+	headTitle.BackgroundTransparency = 1
+	headTitle.Text = tostring(lp.DisplayName or lp.Name) .. "  •  AI Menu"
+	headTitle.TextColor3 = Color3.fromRGB(238, 244, 255)
+	headTitle.Font = Enum.Font.SourceSansBold
+	headTitle.TextSize = 14
+	headTitle.TextXAlignment = Enum.TextXAlignment.Left
+	headTitle.Parent = topBar
 
-	local scClose = Instance.new("TextButton")
-	scClose.Size = UDim2.new(0, 22, 0, 20)
-	scClose.Position = UDim2.new(1, -26, 0, 5)
-	scClose.BackgroundColor3 = Color3.fromRGB(145, 55, 65)
-	scClose.BorderSizePixel = 0
-	scClose.Text = "X"
-	scClose.TextColor3 = Color3.fromRGB(255, 255, 255)
-	scClose.Font = Enum.Font.SourceSansBold
-	scClose.TextSize = 12
-	scClose.Parent = scWin
-	scClose.MouseButton1Click:Connect(function()
-		scWin.Visible = false
-	end)
-
-	local shortcutsList = {
-		{ "[F1] تبديل النطاق", Color3.fromRGB(38, 138, 86), Actions.cycleRange },
-		{ "[F2] حراس (أصفر)", Color3.fromRGB(165, 130, 20), Actions.toggleGuard },
-		{ "[F3] شرطة (أحمر)", Color3.fromRGB(175, 45, 55), Actions.toggleCop },
-		{ "[F4] مدنيين (أخضر)", Color3.fromRGB(35, 145, 75), Actions.toggleCiv },
-		{ "[R] تنقل تدريجي", Color3.fromRGB(45, 95, 180), Actions.runMove },
-		{ "[T] تسجيل المسار", Color3.fromRGB(38, 120, 135), Actions.toggleRec },
-		{ "[X] حذف المسار", Color3.fromRGB(145, 55, 65), Actions.clearPts },
-		{ "[L] حذف الواقعية والعشب", Color3.fromRGB(65, 95, 165), Actions.cleanLag },
-		{ "[V] سرعة تدريجية", Color3.fromRGB(48, 88, 165), Actions.cycleSpeed }
-	}
-
-	for idx, item in ipairs(shortcutsList) do
-		mkBtn(scWin, item[1], item[2], 28 + (idx - 1) * 28, function()
-			item[3]()
-		end)
-	end
-
-	st.rangeBtn = mkBtn(win, Modes[cfg.mIdx].name, Color3.fromRGB(38, 138, 86), 6, Actions.cycleRange)
-	st.guardBtn = mkBtn(win, "حراس (أصفر): مفعل", Color3.fromRGB(165, 130, 20), 35, Actions.toggleGuard)
-	st.copBtn = mkBtn(win, "شرطة (أحمر): مفعل", Color3.fromRGB(175, 45, 55), 64, Actions.toggleCop)
-	st.civBtn = mkBtn(win, "مدنيين (أخضر): مفعل", Color3.fromRGB(35, 145, 75), 93, Actions.toggleCiv)
-
-	st.moveBtn = mkBtn(win, "تنقل تدريجي", Color3.fromRGB(45, 95, 180), 124, Actions.runMove)
-	st.recBtn = mkBtn(win, "تسجيل المسار: مفعل", Color3.fromRGB(38, 138, 86), 153, Actions.toggleRec)
-	mkBtn(win, "حذف المسار", Color3.fromRGB(145, 55, 65), 182, Actions.clearPts)
-	mkBtn(win, "حذف الواقعية والعشب", Color3.fromRGB(65, 95, 165), 211, Actions.cleanLag)
-	st.spdBtn = mkBtn(win, "سرعة: " .. cfg.spd, Color3.fromRGB(48, 88, 165), 240, Actions.cycleSpeed)
-
-	mkBtn(win, "إظهار/إخفاء الاختصارات", Color3.fromRGB(85, 55, 155), 269, function()
-		scWin.Visible = not scWin.Visible
-	end)
-
-	st.lbl = Instance.new("TextLabel")
-	st.lbl.Size = UDim2.new(1, -10, 0, 46)
-	st.lbl.Position = UDim2.new(0, 5, 0, 300)
-	st.lbl.BackgroundTransparency = 1
-	st.lbl.Text = "شغال"
-	st.lbl.TextColor3 = Color3.fromRGB(205, 220, 240)
-	st.lbl.Font = Enum.Font.SourceSansBold
-	st.lbl.TextSize = 13
-	st.lbl.TextWrapped = true
-	st.lbl.Parent = win
-
-	st.radar = Instance.new("Frame")
-	st.radar.Size = UDim2.new(0, 90, 0, 90)
-	st.radar.Position = UDim2.new(0.03, 0, 0.14, 0)
-	st.radar.BackgroundColor3 = Color3.fromRGB(16, 18, 28)
-	st.radar.BorderSizePixel = 0
-	st.radar.ZIndex = 12
-	st.radar.Parent = sg
-	makeDraggable(st.radar)
-
-	local me = Instance.new("Frame")
-	me.Size = UDim2.new(0, 7, 0, 7)
-	me.AnchorPoint = Vector2.new(0.5, 0.5)
-	me.Position = UDim2.new(0.5, 0, 0.5, 0)
-	me.BackgroundColor3 = Color3.fromRGB(95, 215, 255)
-	me.BorderSizePixel = 0
-	me.ZIndex = 16
-	me.Parent = st.radar
-
-	st.banner = Instance.new("Frame")
-	st.banner.Size = UDim2.new(0, 230, 0, 48)
-	st.banner.Position = UDim2.new(0.5, -115, 0.06, 0)
-	st.banner.BackgroundColor3 = Color3.fromRGB(16, 18, 28)
-	st.banner.BorderSizePixel = 0
-	st.banner.Visible = false
-	st.banner.ZIndex = 22
-	st.banner.Parent = sg
-
-	local bt = Instance.new("TextLabel")
-	bt.Size = UDim2.new(0.7, -8, 0, 18)
-	bt.Position = UDim2.new(0, 8, 0, 4)
-	bt.BackgroundTransparency = 1
-	bt.Text = "جاري التنقل"
-	bt.TextColor3 = Color3.fromRGB(255, 255, 255)
-	bt.Font = Enum.Font.SourceSansBold
-	bt.TextSize = 14
-	bt.TextXAlignment = Enum.TextXAlignment.Left
-	bt.ZIndex = 23
-	bt.Parent = st.banner
-
-	st.pct = Instance.new("TextLabel")
-	st.pct.Size = UDim2.new(0.3, -8, 0, 18)
-	st.pct.Position = UDim2.new(0.7, 0, 0, 4)
-	st.pct.BackgroundTransparency = 1
-	st.pct.Text = "0%"
-	st.pct.TextColor3 = Color3.fromRGB(110, 235, 165)
-	st.pct.Font = Enum.Font.SourceSansBold
-	st.pct.TextSize = 14
-	st.pct.TextXAlignment = Enum.TextXAlignment.Right
-	st.pct.ZIndex = 23
-	st.pct.Parent = st.banner
-
-	local bg = Instance.new("Frame")
-	bg.Size = UDim2.new(1, -16, 0, 8)
-	bg.Position = UDim2.new(0, 8, 0, 30)
-	bg.BackgroundColor3 = Color3.fromRGB(36, 40, 58)
-	bg.BorderSizePixel = 0
-	bg.ZIndex = 23
-	bg.Parent = st.banner
-
-	st.fill = Instance.new("Frame")
-	st.fill.Size = UDim2.new(0, 0, 1, 0)
-	st.fill.BackgroundColor3 = Color3.fromRGB(52, 195, 115)
-	st.fill.BorderSizePixel = 0
-	st.fill.ZIndex = 24
-	st.fill.Parent = bg
-
-	st.alert = Instance.new("Frame")
-	st.alert.Size = UDim2.new(0, 235, 0, 38)
-	st.alert.Position = UDim2.new(0.5, -117.5, 0.14, 0)
-	st.alert.BackgroundColor3 = Color3.fromRGB(38, 18, 22)
-	st.alert.BorderSizePixel = 0
-	st.alert.Visible = false
-	st.alert.ZIndex = 25
-	st.alert.Parent = sg
-
-	st.alertTxt = Instance.new("TextLabel")
-	st.alertTxt.Size = UDim2.new(1, -10, 1, -6)
-	st.alertTxt.Position = UDim2.new(0, 5, 0, 3)
-	st.alertTxt.BackgroundTransparency = 1
-	st.alertTxt.Text = ""
-	st.alertTxt.TextColor3 = Color3.fromRGB(255, 225, 210)
-	st.alertTxt.Font = Enum.Font.SourceSansBold
-	st.alertTxt.TextSize = 13
-	st.alertTxt.TextWrapped = true
-	st.alertTxt.ZIndex = 26
-	st.alertTxt.Parent = st.alert
-end
-
-UserInputService.InputBegan:Connect(function(input, processed)
-	if processed then return end
-	local k = input.KeyCode
-	if k == Enum.KeyCode.F1 then Actions.cycleRange()
-	elseif k == Enum.KeyCode.F2 then Actions.toggleGuard()
-	elseif k == Enum.KeyCode.F3 then Actions.toggleCop()
-	elseif k == Enum.KeyCode.F4 then Actions.toggleCiv()
-	elseif k == Enum.KeyCode.R then Actions.runMove()
-	elseif k == Enum.KeyCode.T then Actions.toggleRec()
-	elseif k == Enum.KeyCode.X then Actions.clearPts()
-	elseif k == Enum.KeyCode.L then Actions.cleanLag()
-	elseif k == Enum.KeyCode.V then Actions.cycleSpeed()
-	end
-end)
-
-task.spawn(function()
-	pcall(buildUI)
-end)
-
-RunService.Heartbeat:Connect(function()
-	local r = getMyRoot()
-	if r and cfg.rec and not cfg.moving then
-		local last = st.pts[#st.pts]
-		if not last or (r.Position - last).Magnitude >= cfg.stepD then
-			if #st.pts >= cfg.maxPts then
-				table.remove(st.pts, 2)
-			end
-			table.insert(st.pts, r.Position)
-		end
-	end
-	local now = os.clock()
-	if (now - cfg.lastM) >= cfg.stepT then
-		cfg.lastM = now
-		pcall(stepGradualSpeed)
-	end
-	local md = Modes[cfg.mIdx] or Modes[1]
-	if (now - cfg.lastS) >= md.interval then
-		cfg.lastS = now
-		pcall(function() scanCharactersAI(r) end)
-	end
-end)
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.new(0, 26, 0, 22)
+	minBtn.Position = UDim2.new(1, -60, 0, 6)
+	minBtn.BackgroundColor3 = Color3.fromRGB(44, 52, 76)
+	minBtn.BorderSizePixel = 0
+	minBtn.Text = "-"
+	minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	minBtn.Font = Enum.Font.SourceSansBold
+	minBtn.TextSize =
