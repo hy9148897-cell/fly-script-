@@ -1,11 +1,11 @@
 -- ============================================================================
--- [[ COMPLETE PROTECTED TRANSIT, GHOST WALLS & NATURAL MOTION - 500+ LINES ]]
+-- [[ COMPLETE PROTECTED TRANSIT, AREA GHOST WIPE & PROGRESS BANNER - 500+ LINES ]]
 -- Architecture:
 --   1. Core Services, Configuration, Motion Config & Telemetry State
 --   2. Rig, Physics, Velocity & State Utilities
 --   3. Observer & Constraint Guard Layer (Anti-Snap, Anti-Fling, Anti-Void, AFK)
---   4. Ghost Block, Wall Breach / Restore & Natural Motion Layer
---   5. Smooth Transit Engine & Session Controller
+--   4. Area Ghost Wipe/Restore, Ghost Block & Natural Motion Layer
+--   5. Big Transit Banner (Progress %) & Smooth Transit Engine
 --   6. Floating Shortcut, Main Window & Diagnostics UI
 --   7. Lifecycle Hooks, Respawn Recovery & Clean Teardown
 -- ============================================================================
@@ -30,35 +30,35 @@ local Config = {
     AntiVoidEnabled      = true,
     AntiAFKEnabled       = true,
 
-    -- Transit, Ghost & Motion Mechanics
+    -- Transit, Area Ghost Wipe & Motion Mechanics
     GhostBlockEnabled    = true,
-    GhostWallsEnabled    = true,
+    AreaGhostWipeEnabled = true,
     NaturalMotionEnabled = true,
+    ShowTransitBanner    = true,
     ClearGlassOnClimb    = true,
-    RestoreWallsOnPass   = true,
+    RestoreAreaOnArrive  = true,
 
     -- Tuning Parameters
     VoidYThreshold       = -55,
     SafeFloorMargin      = 12,
     FlingSpeedLimit      = 88,
-    WallScanRadius       = 8.5,
-    WallLookAhead        = 11.5,
+    AreaWipeRadius       = 18,
+    CorridorWipeRadius   = 11,
     GhostBlockWidth      = 9.5,
     GhostBlockHeight     = 0.5,
     GhostBlockDepth      = 9.5,
     FootOffsetY          = 3.25,
     ClimbVelocityY       = 3.5,
     ClimbDeltaY          = 0.45,
-    BaseStepDistance     = 5.2,
-    BaseStepDelay        = 0.068,
-    MaxTransitSteps      = 75,
-    SnapDriftMultiplier  = 3.1,
-    ArriveTolerance      = 2.2,
+    BaseStepDistance     = 4.6,
+    BaseStepDelay        = 0.072,
+    MaxTransitSteps      = 85,
+    SnapDriftMultiplier  = 2.7,
 
     -- Natural Player Motion Tuning
-    StrafeInterval       = 1.15,
-    StrafeStepStuds      = 1.6,
-    SpinTurnRadians      = 0.22
+    StrafeInterval       = 1.25,
+    StrafeStepStuds      = 1.5,
+    SpinTurnRadians      = 0.20
 }
 
 local GuardState = {
@@ -67,11 +67,12 @@ local GuardState = {
     flingCount       = 0,
     voidCount        = 0,
     ragdollCount     = 0,
-    wallsHiddenCount = 0,
-    wallsRestoredCnt = 0,
+    areaHiddenCount  = 0,
+    areaRestoredCnt  = 0,
+    progressPercent  = 0,
     activeStepDist   = Config.BaseStepDistance,
     activeStepDelay  = Config.BaseStepDelay,
-    modeLabel        = "مراقبة نشطة: مستقر",
+    modeLabel        = "مراقبة نشطة: متوازن",
     lastEventNote    = "النظام جاهز بانتظار حفظ موقع"
 }
 
@@ -95,7 +96,7 @@ local Runtime = {
 
 local Collections = {
     connections    = {},
-    hiddenWalls    = {},
+    hiddenAreaObjs = {},
     ghostPart      = nil,
     ghostAdornment = nil,
     guiRoot        = nil,
@@ -105,7 +106,12 @@ local Collections = {
     statusLabel    = nil,
     eventLabel     = nil,
     statsLabel     = nil,
-    moveButton     = nil
+    moveButton     = nil,
+    bannerFrame    = nil,
+    bannerTitle    = nil,
+    bannerPercent  = nil,
+    bannerBarFill  = nil,
+    bannerSub      = nil
 }
 
 -- ============================================================================
@@ -211,23 +217,23 @@ local function recalculateGuardProfile(threatDetected)
     end
 
     if threatDetected then
-        GuardState.riskScore = math.clamp(GuardState.riskScore + 30, 0, 100)
+        GuardState.riskScore = math.clamp(GuardState.riskScore + 35, 0, 100)
     else
         GuardState.riskScore = math.clamp(GuardState.riskScore - 10, 0, 100)
     end
 
-    if GuardState.riskScore >= 60 then
-        GuardState.activeStepDist = 3.2
-        GuardState.activeStepDelay = 0.098
-        GuardState.modeLabel = "مراقبة نشطة: حذر مشدد (خطوات ناعمة)"
-    elseif GuardState.riskScore >= 25 then
-        GuardState.activeStepDist = 4.2
-        GuardState.activeStepDelay = 0.080
-        GuardState.modeLabel = "مراقبة نشطة: موازنة وتفادي قيود"
+    if GuardState.riskScore >= 55 then
+        GuardState.activeStepDist = 2.8
+        GuardState.activeStepDelay = 0.105
+        GuardState.modeLabel = "مراقبة نشطة: حذر عالي (خطوات أهدأ)"
+    elseif GuardState.riskScore >= 20 then
+        GuardState.activeStepDist = 3.6
+        GuardState.activeStepDelay = 0.088
+        GuardState.modeLabel = "مراقبة نشطة: موازنة ذكية"
     else
         GuardState.activeStepDist = Config.BaseStepDistance
         GuardState.activeStepDelay = Config.BaseStepDelay
-        GuardState.modeLabel = "مراقبة نشطة: مستقر وسلس"
+        GuardState.modeLabel = "مراقبة نشطة: متوازن"
     end
 
     refreshTelemetryUI()
@@ -301,7 +307,7 @@ local function guardAgainstVoid(root)
 end
 
 -- ============================================================================
--- SECTION 4: GHOST BLOCK, WALL BREACH / RESTORE & NATURAL MOTION LAYER
+-- SECTION 4: AREA GHOST WIPE/RESTORE, GHOST BLOCK & NATURAL MOTION LAYER
 -- ============================================================================
 local function destroyGhostBlock()
     if Collections.ghostAdornment then
@@ -402,123 +408,146 @@ local function updateGhostBlock(char, hum, root, overridePos)
     Runtime.lastKnownY = root.Position.Y
 end
 
-local function restoreSingleWall(part)
-    local saved = Collections.hiddenWalls[part]
-    if not saved then
-        return
-    end
-
-    Collections.hiddenWalls[part] = nil
-    if part and part.Parent then
-        pcall(function()
-            part.CanCollide = saved.canCollide
-            part.LocalTransparencyModifier = saved.localTransMod
-        end)
-        GuardState.wallsRestoredCnt += 1
-    end
-end
-
-local function restoreAllWalls()
-    for part in pairs(Collections.hiddenWalls) do
-        restoreSingleWall(part)
-    end
-end
-
-local function isBaseGroundPart(part)
-    if not part or not part:IsA("BasePart") then
+local function isProtectedFromGhostWipe(inst)
+    if not inst then
         return true
     end
-    if part == Collections.ghostPart then
+    if inst == Collections.ghostPart then
         return true
     end
-    if part.Name == "Baseplate" or part.Name == "Terrain" then
+    if LocalPlayer.Character and (inst == LocalPlayer.Character or inst:IsDescendantOf(LocalPlayer.Character)) then
         return true
     end
-    if part.Size.X > 120 and part.Size.Z > 120 and part.Size.Y < 10 then
+    if inst:IsDescendantOf(CoreGui) then
         return true
+    end
+    if inst:IsA("BasePart") then
+        if inst.Name == "Baseplate" or inst.Name == "Terrain" then
+            return true
+        end
+        if inst.Size.X > 140 and inst.Size.Z > 140 and inst.Size.Y < 8 then
+            return true
+        end
     end
     return false
 end
 
-local function ghostHidePart(part, activeSet)
-    if not part or not part:IsA("BasePart") or isBaseGroundPart(part) then
+local function restoreSingleAreaObject(obj)
+    local saved = Collections.hiddenAreaObjs[obj]
+    if not saved then
         return
     end
 
-    if part.CanCollide or Collections.hiddenWalls[part] then
-        activeSet[part] = true
-        if not Collections.hiddenWalls[part] then
-            Collections.hiddenWalls[part] = {
-                canCollide = part.CanCollide,
-                localTransMod = part.LocalTransparencyModifier
-            }
-            GuardState.wallsHiddenCount += 1
-        end
-
+    Collections.hiddenAreaObjs[obj] = nil
+    if obj and obj.Parent then
         pcall(function()
-            part.CanCollide = false
-            part.LocalTransparencyModifier = 1
+            if obj:IsA("BasePart") then
+                obj.CanCollide = saved.canCollide
+                obj.LocalTransparencyModifier = saved.localTransMod
+            elseif obj:IsA("Decal") or obj:IsA("Texture") then
+                obj.Transparency = saved.transparency
+            end
+        end)
+        GuardState.areaRestoredCnt += 1
+    end
+end
+
+local function restoreAllAreaObjects()
+    for obj in pairs(Collections.hiddenAreaObjs) do
+        restoreSingleAreaObject(obj)
+    end
+end
+
+local function ghostHideSingleObject(obj, activeSet)
+    if not obj or isProtectedFromGhostWipe(obj) then
+        return
+    end
+
+    if obj:IsA("BasePart") then
+        activeSet[obj] = true
+        if not Collections.hiddenAreaObjs[obj] then
+            Collections.hiddenAreaObjs[obj] = {
+                canCollide = obj.CanCollide,
+                localTransMod = obj.LocalTransparencyModifier
+            }
+            GuardState.areaHiddenCount += 1
+        end
+        pcall(function()
+            obj.CanCollide = false
+            obj.LocalTransparencyModifier = 1
+        end)
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+        activeSet[obj] = true
+        if not Collections.hiddenAreaObjs[obj] then
+            Collections.hiddenAreaObjs[obj] = {
+                transparency = obj.Transparency
+            }
+        end
+        pcall(function()
+            obj.Transparency = 1
         end)
     end
 end
 
-local function processGhostWalls(centerPos, char, moveDir)
-    if not Config.GhostWallsEnabled then
-        restoreAllWalls()
+local function ghostWipeSurroundingArea(currentPos, destPos, char)
+    if not Config.AreaGhostWipeEnabled then
+        restoreAllAreaObjects()
         return
     end
 
-    local currentlyNeeded = {}
+    local keepHidden = {}
     local overlap = OverlapParams.new()
     overlap.FilterType = Enum.RaycastFilterType.Exclude
 
-    local exclusions = {}
+    local ignoreList = {}
     if char then
-        table.insert(exclusions, char)
+        table.insert(ignoreList, char)
     end
     if Collections.ghostPart then
-        table.insert(exclusions, Collections.ghostPart)
+        table.insert(ignoreList, Collections.ghostPart)
     end
-    overlap.FilterDescendantsInstances = exclusions
+    overlap.FilterDescendantsInstances = ignoreList
 
-    local okNear, nearParts = pcall(function()
-        return workspace:GetPartBoundsInRadius(centerPos, Config.WallScanRadius, overlap)
+    -- 1) حذف وهمي لكل المنطقة المحيطة بموقعك الحالي
+    local okAround, aroundParts = pcall(function()
+        return workspace:GetPartBoundsInRadius(currentPos, Config.AreaWipeRadius, overlap)
     end)
 
-    if okNear and nearParts then
-        for _, part in ipairs(nearParts) do
-            ghostHidePart(part, currentlyNeeded)
+    if okAround and aroundParts then
+        for _, part in ipairs(aroundParts) do
+            ghostHideSingleObject(part, keepHidden)
+            for _, desc in ipairs(part:GetDescendants()) do
+                ghostHideSingleObject(desc, keepHidden)
+            end
         end
     end
 
-    if moveDir and moveDir.Magnitude > 0.01 then
-        local unitDir = moveDir.Unit
-        for dist = 4, Config.WallLookAhead, 3.5 do
-            local probePos = centerPos + (unitDir * dist)
-            local okAhead, aheadParts = pcall(function()
-                return workspace:GetPartBoundsInRadius(probePos, 5.5, overlap)
-            end)
-            if okAhead and aheadParts then
-                for _, part in ipairs(aheadParts) do
-                    ghostHidePart(part, currentlyNeeded)
+    -- 2) حذف وهمي على طول الممر نحو الوجهة حتى تعبر بدون أي عائق
+    if destPos then
+        local span = destPos - currentPos
+        local spanLen = span.Magnitude
+        if spanLen > 1 then
+            local unit = span.Unit
+            local samples = math.clamp(math.floor(spanLen / 10), 1, 6)
+            for s = 1, samples do
+                local samplePos = currentPos + (unit * ((spanLen / samples) * s))
+                local okCor, corParts = pcall(function()
+                    return workspace:GetPartBoundsInRadius(samplePos, Config.CorridorWipeRadius, overlap)
+                end)
+                if okCor and corParts then
+                    for _, part in ipairs(corParts) do
+                        ghostHideSingleObject(part, keepHidden)
+                    end
                 end
             end
         end
-
-        local rayParams = RaycastParams.new()
-        rayParams.FilterType = Enum.RaycastFilterType.Exclude
-        rayParams.FilterDescendantsInstances = exclusions
-
-        local rayHit = workspace:Raycast(centerPos, unitDir * Config.WallLookAhead, rayParams)
-        if rayHit and rayHit.Instance then
-            ghostHidePart(rayHit.Instance, currentlyNeeded)
-        end
     end
 
-    if Config.RestoreWallsOnPass then
-        for part in pairs(Collections.hiddenWalls) do
-            if not currentlyNeeded[part] then
-                restoreSingleWall(part)
+    -- إرجاع أي شيء خرجت من نطاقه أثناء المسير أو بعد الوصول
+    if Config.RestoreAreaOnArrive then
+        for obj in pairs(Collections.hiddenAreaObjs) do
+            if not keepHidden[obj] then
+                restoreSingleAreaObject(obj)
             end
         end
     end
@@ -550,8 +579,40 @@ local function applyNaturalPlayerMotion(char, hum, root)
 end
 
 -- ============================================================================
--- SECTION 5: SMOOTH TRANSIT ENGINE & SESSION CONTROLLER
+-- SECTION 5: BIG TRANSIT BANNER (PROGRESS %) & SMOOTH TRANSIT ENGINE
 -- ============================================================================
+local function setTransitBanner(visible, percent, subText)
+    local pct = math.clamp(math.floor((percent or 0) + 0.5), 0, 100)
+    GuardState.progressPercent = pct
+
+    if not Collections.bannerFrame or not Collections.bannerFrame.Parent then
+        return
+    end
+
+    if not Config.ShowTransitBanner then
+        Collections.bannerFrame.Visible = false
+        return
+    end
+
+    Collections.bannerFrame.Visible = visible
+
+    if Collections.bannerTitle then
+        Collections.bannerTitle.Text = "⚡ جاري التنقل"
+    end
+
+    if Collections.bannerPercent then
+        Collections.bannerPercent.Text = tostring(pct) .. "%"
+    end
+
+    if Collections.bannerBarFill then
+        Collections.bannerBarFill.Size = UDim2.new(pct / 100, 0, 1, 0)
+    end
+
+    if Collections.bannerSub and subText then
+        Collections.bannerSub.Text = tostring(subText)
+    end
+end
+
 local function syncTransitButtons()
     local active = Runtime.isMoving
 
@@ -578,7 +639,8 @@ local function abortTransit(reasonText)
     Runtime.isMoving = false
 
     destroyGhostBlock()
-    restoreAllWalls()
+    restoreAllAreaObjects()
+    setTransitBanner(false, 0, "")
 
     local _, hum, root = getCharacterRig()
     zeroPhysicsMomentum(root)
@@ -611,7 +673,7 @@ local function executeSmoothTransit()
 
     if Runtime.isMoving then
         abortTransit("إعادة ضبط جلسة الانتقال")
-        task.wait(0.05)
+        task.wait(0.06)
     end
 
     Runtime.sessionCounter += 1
@@ -620,14 +682,19 @@ local function executeSmoothTransit()
     Runtime.isMoving = true
     Runtime.cancelFlag = false
 
+    zeroPhysicsMomentum(root)
+    setHumanoidStateSafe(hum, Enum.HumanoidStateType.Running)
+    setTransitBanner(true, 0, "تم حذف المنطقة المحيطة وهمياً وبدء المسير...")
+    task.wait(0.08)
+
     syncTransitButtons()
     recalculateGuardProfile(false)
-    pushGuardNote("بدء انتقال متدرج نحو " .. formatVectorShort(targetCF.Position))
+    pushGuardNote("جاري التنقل نحو " .. formatVectorShort(targetCF.Position))
 
     local originPos = root.Position
     local destPos = targetCF.Position
     local totalDistance = (destPos - originPos).Magnitude
-    local stepSize = math.max(GuardState.activeStepDist, 2.2)
+    local stepSize = math.max(GuardState.activeStepDist, 2.0)
     local stepCount = math.clamp(
         math.ceil(totalDistance / stepSize),
         1,
@@ -649,9 +716,8 @@ local function executeSmoothTransit()
 
         local alpha = stepIndex / stepCount
         local nextPos = originPos:Lerp(destPos, alpha)
-        local dirVec = destPos - nextPos
 
-        processGhostWalls(nextPos, curChar, dirVec)
+        ghostWipeSurroundingArea(nextPos, destPos, curChar)
         updateGhostBlock(curChar, curHum, curRoot, nextPos)
 
         if stepIndex > 2 and Config.AntiSnapBackEnabled then
@@ -661,7 +727,7 @@ local function executeSmoothTransit()
                 snapObserved = true
                 GuardState.snapCount += 1
                 recalculateGuardProfile(true)
-                pushGuardNote("رصد ارتداد/تأخر؛ تم تليين خطوات النقل")
+                pushGuardNote("تفاوت بالاستجابة؛ تم تبطيء الخطوات تلقائياً")
             end
         end
 
@@ -675,14 +741,15 @@ local function executeSmoothTransit()
             end
         end)
 
+        local pctNow = math.clamp(math.floor((alpha * 100) + 0.5), 1, 99)
+        setTransitBanner(true, pctNow, string.format("نسبة الوصول: %d%% | عبور آمن ومحمي", pctNow))
+
         task.wait(GuardState.activeStepDelay)
     end
 
     local _, finalHum, finalRoot = getCharacterRig()
     if finalRoot and not Runtime.cancelFlag and Runtime.activeSession == sessionID then
-        processGhostWalls(destPos, LocalPlayer.Character, Vector3.zero)
         zeroPhysicsMomentum(finalRoot)
-
         pcall(function()
             finalRoot.CFrame = CFrame.new(destPos) * targetCF.Rotation
             setHumanoidStateSafe(finalHum, Enum.HumanoidStateType.Running)
@@ -693,17 +760,21 @@ local function executeSmoothTransit()
         end
     end
 
+    -- إرجاع كامل للمنطقة المحيطة فوراً عند الوصول
+    restoreAllAreaObjects()
+    destroyGhostBlock()
+    setTransitBanner(true, 100, "تم الوصول (100%) وإرجاع المنطقة بالكامل ✅")
+
     recalculateGuardProfile(snapObserved)
 
-    task.delay(0.18, function()
-        restoreAllWalls()
+    task.delay(0.55, function()
         if Runtime.activeSession == sessionID then
             Runtime.isMoving = false
             Runtime.cancelFlag = false
-            destroyGhostBlock()
+            setTransitBanner(false, 100, "")
             syncTransitButtons()
             if not snapObserved then
-                pushGuardNote("اكتمل الانتقال وإعادة الجدران بأمان")
+                pushGuardNote("اكتمل التنقل وإرجاع المنطقة بنجاح")
             end
         end
     end)
@@ -769,7 +840,7 @@ local function ensureFloatingShortcut()
 
     btn.MouseButton1Click:Connect(function()
         if Runtime.isMoving then
-            abortTransit("تم إيقاف الانتقال من زر الشاشة")
+            abortTransit("تم إيقاف التنقل من زر الشاشة")
         else
             task.spawn(executeSmoothTransit)
         end
@@ -817,6 +888,81 @@ local function createToggle(parent, label, initialState, onToggle)
     return button
 end
 
+local function buildBigTransitBanner(parentGui)
+    local banner = Instance.new("Frame")
+    banner.Name = "BigTransitProgressBanner"
+    banner.Size = UDim2.new(0, 310, 0, 92)
+    banner.Position = UDim2.new(0.5, -155, 0.08, 0)
+    banner.BackgroundColor3 = Color3.fromRGB(16, 18, 28)
+    banner.BackgroundTransparency = 0.08
+    banner.Visible = false
+    banner.ZIndex = 20
+    banner.Parent = parentGui
+    Instance.new("UICorner", banner).CornerRadius = UDim.new(0, 14)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(85, 175, 255)
+    stroke.Thickness = 2
+    stroke.Parent = banner
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(0.68, -12, 0, 32)
+    titleLbl.Position = UDim2.new(0, 12, 0, 6)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = "⚡ جاري التنقل"
+    titleLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+    titleLbl.Font = Enum.Font.GothamBlack
+    titleLbl.TextSize = 18
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.ZIndex = 21
+    titleLbl.Parent = banner
+
+    local pctLbl = Instance.new("TextLabel")
+    pctLbl.Size = UDim2.new(0.32, -12, 0, 32)
+    pctLbl.Position = UDim2.new(0.68, 0, 0, 6)
+    pctLbl.BackgroundTransparency = 1
+    pctLbl.Text = "0%"
+    pctLbl.TextColor3 = Color3.fromRGB(110, 235, 165)
+    pctLbl.Font = Enum.Font.GothamBlack
+    pctLbl.TextSize = 18
+    pctLbl.TextXAlignment = Enum.TextXAlignment.Right
+    pctLbl.ZIndex = 21
+    pctLbl.Parent = banner
+
+    local barBg = Instance.new("Frame")
+    barBg.Size = UDim2.new(1, -24, 0, 12)
+    barBg.Position = UDim2.new(0, 12, 0, 44)
+    barBg.BackgroundColor3 = Color3.fromRGB(36, 40, 58)
+    barBg.ZIndex = 21
+    barBg.Parent = banner
+    Instance.new("UICorner", barBg).CornerRadius = UDim.new(1, 0)
+
+    local barFill = Instance.new("Frame")
+    barFill.Size = UDim2.new(0, 0, 1, 0)
+    barFill.BackgroundColor3 = Color3.fromRGB(52, 195, 115)
+    barFill.ZIndex = 22
+    barFill.Parent = barBg
+    Instance.new("UICorner", barFill).CornerRadius = UDim.new(1, 0)
+
+    local subLbl = Instance.new("TextLabel")
+    subLbl.Size = UDim2.new(1, -24, 0, 22)
+    subLbl.Position = UDim2.new(0, 12, 0, 62)
+    subLbl.BackgroundTransparency = 1
+    subLbl.Text = "نسبة الوصول: 0%"
+    subLbl.TextColor3 = Color3.fromRGB(195, 210, 235)
+    subLbl.Font = Enum.Font.GothamSemibold
+    subLbl.TextSize = 11
+    subLbl.TextXAlignment = Enum.TextXAlignment.Left
+    subLbl.ZIndex = 21
+    subLbl.Parent = banner
+
+    Collections.bannerFrame = banner
+    Collections.bannerTitle = titleLbl
+    Collections.bannerPercent = pctLbl
+    Collections.bannerBarFill = barFill
+    Collections.bannerSub = subLbl
+end
+
 local function buildInterface()
     if CoreGui:FindFirstChild("CompleteTransitGuardUI") then
         CoreGui.CompleteTransitGuardUI:Destroy()
@@ -827,6 +973,8 @@ local function buildInterface()
     screenGui.ResetOnSpawn = false
     screenGui.Parent = CoreGui
     Collections.guiRoot = screenGui
+
+    buildBigTransitBanner(screenGui)
 
     local cutFrame = Instance.new("Frame")
     cutFrame.Name = "ShortcutContainer"
@@ -850,7 +998,7 @@ local function buildInterface()
 
     local win = Instance.new("Frame")
     win.Name = "ControlPanel"
-    win.Size = UDim2.new(0, 325, 0, 445)
+    win.Size = UDim2.new(0, 325, 0, 455)
     win.Position = UDim2.new(0.5, -162.5, 0.13, 0)
     win.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
     win.Active = true
@@ -870,7 +1018,7 @@ local function buildInterface()
     title.Size = UDim2.new(1, -44, 1, 0)
     title.Position = UDim2.new(0, 12, 0, 0)
     title.BackgroundTransparency = 1
-    title.Text = "🛡️ نظام الانتقال والحركة الطبيعية"
+    title.Text = "🛡️ نظام التنقل وحذف المنطقة الوهمي"
     title.TextColor3 = Color3.fromRGB(255, 255, 255)
     title.Font = Enum.Font.GothamBold
     title.TextSize = 13
@@ -899,7 +1047,7 @@ local function buildInterface()
     scroll.Position = UDim2.new(0, 6, 0, 44)
     scroll.BackgroundTransparency = 1
     scroll.ScrollBarThickness = 3
-    scroll.CanvasSize = UDim2.new(0, 0, 0, 690)
+    scroll.CanvasSize = UDim2.new(0, 0, 0, 720)
     scroll.Parent = win
 
     local layout = Instance.new("UIListLayout")
@@ -918,12 +1066,20 @@ local function buildInterface()
         function()
             ensureFloatingShortcut()
             if Runtime.isMoving then
-                abortTransit("إيقاف الانتقال")
+                abortTransit("إيقاف التنقل")
             else
                 task.spawn(executeSmoothTransit)
             end
         end
     )
+
+    createToggle(scroll, "🗑️ حذف وهمي للمنطقة وإرجاعها", Config.AreaGhostWipeEnabled, function(val)
+        Config.AreaGhostWipeEnabled = val
+        if not val then
+            restoreAllAreaObjects()
+        end
+        pushGuardNote(val and "تفعيل الحذف الوهمي للمنطقة" or "إيقاف الحذف الوهمي للمنطقة")
+    end)
 
     createToggle(scroll, "🪟 بلوكة وهمية تحتك (تزول بالصعود)", Config.GhostBlockEnabled, function(val)
         Config.GhostBlockEnabled = val
@@ -933,12 +1089,11 @@ local function buildInterface()
         pushGuardNote(val and "تفعيل البلوكة الوهمية" or "إيقاف البلوكة الوهمية")
     end)
 
-    createToggle(scroll, "🧱 إخفاء وهمي للجدران وإرجاعها", Config.GhostWallsEnabled, function(val)
-        Config.GhostWallsEnabled = val
+    createToggle(scroll, "📢 إشعار كبير ونسبة الوصول", Config.ShowTransitBanner, function(val)
+        Config.ShowTransitBanner = val
         if not val then
-            restoreAllWalls()
+            setTransitBanner(false, 0, "")
         end
-        pushGuardNote(val and "تفعيل إخفاء الجدران المؤقت" or "إيقاف إخفاء الجدران المؤقت")
     end)
 
     createToggle(scroll, "🎭 حركة طبيعية وتمويه للشخصية", Config.NaturalMotionEnabled, function(val)
@@ -997,8 +1152,8 @@ local function buildInterface()
         Config.AntiAFKEnabled = val
     end)
 
-    createButton(scroll, "🛑 إيقاف فوري وإعادة الجدران", Color3.fromRGB(130, 60, 165), function()
-        abortTransit("إيقاف فوري وإرجاع جميع الجدران")
+    createButton(scroll, "🛑 إيقاف فوري وإرجاع المنطقة", Color3.fromRGB(130, 60, 165), function()
+        abortTransit("إيقاف فوري وإرجاع المنطقة بالكامل")
     end)
 
     ensureFloatingShortcut()
@@ -1042,7 +1197,8 @@ local function bindCharacter(char)
         Runtime.lastHeartbeat = os.clock()
 
         if Runtime.isMoving then
-            processGhostWalls(root.Position, char, root.CFrame.LookVector)
+            local goalPos = Runtime.savedSpot and Runtime.savedSpot.Position or nil
+            ghostWipeSurroundingArea(root.Position, goalPos, char)
             updateGhostBlock(char, hum, root)
         else
             destroyGhostBlock()
@@ -1079,7 +1235,8 @@ trackConnection(LocalPlayer.CharacterAdded:Connect(function(newChar)
     Runtime.isMoving = false
     Runtime.cancelFlag = false
     destroyGhostBlock()
-    restoreAllWalls()
+    restoreAllAreaObjects()
+    setTransitBanner(false, 0, "")
     syncTransitButtons()
     pushGuardNote("تم تحديث الشخصية وإعادة ضبط الحماية")
     task.spawn(bindCharacter, newChar)
