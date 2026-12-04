@@ -1,10 +1,5 @@
 -- ============================================================================
--- [[ GRADUAL BACKTRACK + SPEED CONTROL + AI THREAT LOW-SPEED MONITOR ]]
--- Features:
---   * Records your path as you move and returns gradually along your trail
---   * Adjustable speed profile (Fast / Normal / Low) + AI automatic drop to Low
---   * AI monitors frame/server response spikes, physics spikes & nearby threats
---   * Big "⚡ جاري التنقل" banner with live completion %
+-- [[ GRADUAL BACKTRACK + SPEED + AI LOW-SPEED MONITOR + PATH RECORDER ]]
 -- ============================================================================
 
 local Players = game:GetService("Players")
@@ -15,10 +10,11 @@ local LocalPlayer = Players.LocalPlayer
 
 local Config = {
     Enabled           = true,
+    RecordingEnabled  = true,  -- تشغيل/إيقاف تسجيل المسار
     ShowTrailVisuals  = true,
     ShowBigBanner     = true,
     RecordStepDist    = 4.5,
-    MaxTrailPoints    = 220,
+    MaxTrailPoints    = 240,
 
     -- ملفات السرعة (بالخطوة والتأخير المتدرج)
     SpeedProfiles = {
@@ -30,13 +26,14 @@ local Config = {
     -- إعدادات ذكاء اصطناعي مراقبة الخطر
     AIMonitorOn       = true,
     ThreatScanRadius  = 36,
-    FrameSpikeSec     = 0.085, -- تذبذب ملحوظ بالاستجابة/الإطار
+    FrameSpikeSec     = 0.085,
     FlingVelLimit     = 85,
     LowSpeedHoldSec   = 2.2
 }
 
 local State = {
-    trailPoints      = {}, -- { pos = Vector3, dot = Part? }
+    trailPoints      = {}, -- المسار النشط { pos = Vector3, dot = Part? }
+    savedRoute       = {}, -- نسخة محفوظة من المسار المسجل { Vector3 }
     selectedSpeed    = "Normal",
     effectiveSpeed   = "Normal",
     aiThreatScore    = 0,
@@ -48,7 +45,7 @@ local State = {
     lastRecordClock  = 0,
     lastThreatScan   = 0,
     progressPercent  = 0,
-    statusNote       = "جاهز — تحرك ثم ارجع تدريجياً"
+    statusNote       = "جاهز — التسجيل مفعل، تحرك لرسم مسارك"
 }
 
 local UI = {
@@ -56,6 +53,9 @@ local UI = {
     floatBtn    = nil,
     win         = nil,
     returnBtn   = nil,
+    recordBtn   = nil,
+    saveRouteBtn= nil,
+    replayBtn   = nil,
     speedBtn    = nil,
     aiBtn       = nil,
     statusLbl   = nil,
@@ -99,11 +99,12 @@ local function updateStatusText(msg)
     local prof = getActiveProfile()
     if UI.statusLbl and UI.statusLbl.Parent then
         UI.statusLbl.Text = string.format(
-            "%s | السرعة: %s | خطر AI: %d%% | نقاط: %d",
+            "%s | السرعة: %s | خطر AI: %d%% | مسجل: %d | محفوظ: %d",
             State.statusNote,
             prof.label,
             State.aiThreatScore,
-            #State.trailPoints
+            #State.trailPoints,
+            #State.savedRoute
         )
     end
 end
@@ -122,6 +123,18 @@ local function syncSpeedButton()
     end
 end
 
+local function syncRecordButton()
+    if UI.recordBtn and UI.recordBtn.Parent then
+        if Config.RecordingEnabled then
+            UI.recordBtn.Text = "⏺️ تسجيل المسار : جاري التسجيل ✅"
+            UI.recordBtn.BackgroundColor3 = Color3.fromRGB(38, 138, 86)
+        else
+            UI.recordBtn.Text = "⏹️ تسجيل المسار : متوقف ❌"
+            UI.recordBtn.BackgroundColor3 = Color3.fromRGB(62, 62, 82)
+        end
+    end
+end
+
 local function applyWalkSpeedToHum(hum)
     if hum and hum.Parent then
         local prof = getActiveProfile()
@@ -131,7 +144,6 @@ local function applyWalkSpeedToHum(hum)
     end
 end
 
--- الذكاء الاصطناعي يراقب الخطر ويخلي السرعة ناصية إذا شاف خطر
 local function forceLowSpeedByAI(reasonText)
     State.lowSpeedUntil = os.clock() + Config.LowSpeedHoldSec
     State.effectiveSpeed = "Low"
@@ -153,13 +165,11 @@ local function aiMonitorStep(dt, hum, root)
 
     local now = os.clock()
 
-    -- 1. مراقبة تذبذب الإطار/استجابة السيرفر
     if dt and dt > Config.FrameSpikeSec then
         forceLowSpeedByAI("تذبذب استجابة/إطار")
         return
     end
 
-    -- 2. مراقبة قذف أو سرعة فيزيائية غير طبيعية
     if root then
         local spd = root.AssemblyLinearVelocity.Magnitude
         if (spd ~= spd) or (spd > Config.FlingVelLimit) then
@@ -169,7 +179,6 @@ local function aiMonitorStep(dt, hum, root)
         end
     end
 
-    -- 3. فحص دوري للأشخاص/الكيانات القريبة واتجاه نظرهم
     if (now - State.lastThreatScan) >= 0.20 and root then
         State.lastThreatScan = now
         local nearbyHostileOrWatching = false
@@ -198,7 +207,6 @@ local function aiMonitorStep(dt, hum, root)
         end
     end
 
-    -- استعادة السرعة المختارة تدريجياً بعد انتهاء فترة الخطر
     if now >= State.lowSpeedUntil then
         if State.aiThreatScore > 0 then
             State.aiThreatScore = math.max(0, State.aiThreatScore - 8)
@@ -257,16 +265,16 @@ local function syncReturnButtons()
     end
 end
 
-local function makeDot(pos, idx)
+local function makeDot(pos, idx, colorOverride)
     if not Config.ShowTrailVisuals then
         return nil
     end
     local d = Instance.new("Part")
-    d.Name = "GradualTrailPt_" .. tostring(idx)
+    d.Name = "RecordedTrailPt_" .. tostring(idx)
     d.Size = Vector3.new(0.9, 0.9, 0.9)
     d.Shape = Enum.PartType.Ball
     d.Material = Enum.Material.Neon
-    d.Color = Color3.fromRGB(95, 195, 255)
+    d.Color = colorOverride or Color3.fromRGB(95, 195, 255)
     d.Transparency = 0.25
     d.Anchored = true
     d.CanCollide = false
@@ -285,11 +293,41 @@ local function clearTrail()
         end
         State.trailPoints[i] = nil
     end
-    updateStatusText("تم تصفير المسار")
+    updateStatusText("تم تصفير المسار المسجل")
+end
+
+-- ميزة حفظ المسار المسجل للرجوع أو إعادة التشغيل لاحقاً
+local function saveRecordedRoute()
+    if #State.trailPoints == 0 then
+        updateStatusText("لا يوجد مسار مسجل لحفظه")
+        return
+    end
+    State.savedRoute = {}
+    for _, pt in ipairs(State.trailPoints) do
+        table.insert(State.savedRoute, pt.pos)
+    end
+    updateStatusText("💾 تم حفظ المسار المسجل (" .. tostring(#State.savedRoute) .. " نقطة)")
+end
+
+-- تحميل المسار المحفوظ إلى المسار النشط
+local function loadSavedRouteToTrail()
+    if #State.savedRoute == 0 then
+        updateStatusText("لا يوجد مسار محفوظ")
+        return false
+    end
+    clearTrail()
+    for i, pos in ipairs(State.savedRoute) do
+        table.insert(State.trailPoints, {
+            pos = pos,
+            dot = makeDot(pos, i, Color3.fromRGB(115, 225, 165))
+        })
+    end
+    updateStatusText("📂 تم تحميل المسار المحفوظ (" .. tostring(#State.trailPoints) .. " نقطة)")
+    return true
 end
 
 local function recordTrailStep()
-    if not Config.Enabled or State.isReturning then
+    if not Config.Enabled or not Config.RecordingEnabled or State.isReturning then
         return
     end
     local now = os.clock()
@@ -308,7 +346,7 @@ local function recordTrailStep()
 
     if not lastPt then
         table.insert(State.trailPoints, { pos = pos, dot = makeDot(pos, 1) })
-        updateStatusText("جاري تسجيل مسارك")
+        updateStatusText("⏺️ جاري تسجيل مسارك")
         return
     end
 
@@ -323,7 +361,7 @@ local function recordTrailStep()
             pos = pos,
             dot = makeDot(pos, #State.trailPoints + 1)
         })
-        updateStatusText("جاري تسجيل مسارك")
+        updateStatusText("⏺️ جاري تسجيل مسارك")
     end
 end
 
@@ -346,7 +384,7 @@ local function stopGradualReturn(msg)
     end
 end
 
--- رجوع تدريجي خطوة بخطوة من آخر نقطة إلى بداية المسار
+-- رجوع تدريجي خطوة بخطوة من آخر نقطة إلى بداية المسار المسجل
 local function executeGradualReturn()
     local _, hum, root = getRig()
     if not hum or not root then
@@ -354,9 +392,13 @@ local function executeGradualReturn()
         return
     end
 
+    if #State.trailPoints == 0 and #State.savedRoute > 0 then
+        loadSavedRouteToTrail()
+    end
+
     local totalPts = #State.trailPoints
     if totalPts == 0 then
-        updateStatusText("امشِ أولاً حتى يتكون مسار للرجوع")
+        updateStatusText("سجّل مساراً أولاً حتى تگدر ترجع عبره")
         return
     end
 
@@ -377,8 +419,8 @@ local function executeGradualReturn()
     end)
 
     syncReturnButtons()
-    setBanner(true, 0, "بدء الرجوع التدريجي...")
-    updateStatusText("رجوع تدريجي عبر المسار...")
+    setBanner(true, 0, "بدء الرجوع التدريجي عبر المسار...")
+    updateStatusText("رجوع تدريجي عبر المسار المسجل...")
 
     for idx = totalPts, 1, -1 do
         if State.cancelFlag or State.activeSession ~= sessionId then
@@ -416,7 +458,6 @@ local function executeGradualReturn()
             prof = getActiveProfile()
             applyWalkSpeedToHum(stepHum)
 
-            -- تدرج سلس مع تنعيم ease-out عند الاقتراب من نهاية الخطوة
             local rawT = s / subSteps
             local easedT = 1 - ((1 - rawT) * (1 - rawT))
             local nextPos = startPos:Lerp(targetPos, easedT)
@@ -455,7 +496,7 @@ local function executeGradualReturn()
             endHum:ChangeState(Enum.HumanoidStateType.Running)
         end)
         setBanner(true, 100, "اكتمل الرجوع التدريجي (100%) ✅")
-        updateStatusText("اكتمل الرجوع التدريجي بنجاح ✅")
+        updateStatusText("اكتمل الرجوع التدريجي عبر المسار بنجاح ✅")
     end
 
     task.delay(0.55, function()
@@ -534,7 +575,7 @@ local function buildUI()
     bPct.Font = Enum.Font.GothamBlack
     bPct.TextSize = 18
     bPct.TextXAlignment = Enum.TextXAlignment.Right
-    bPct.ZIndex = 21
+    bTitle.ZIndex = 21
     bPct.Parent = banner
 
     local bBg = Instance.new("Frame")
@@ -604,8 +645,8 @@ local function buildUI()
     Instance.new("UICorner", openBtn).CornerRadius = UDim.new(1, 0)
 
     local win = Instance.new("Frame")
-    win.Size = UDim2.new(0, 315, 0, 325)
-    win.Position = UDim2.new(0.5, -157.5, 0.15, 0)
+    win.Size = UDim2.new(0, 320, 0, 415)
+    win.Position = UDim2.new(0.5, -160, 0.13, 0)
     win.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
     win.Active = true
     win.Draggable = true
@@ -630,7 +671,7 @@ local function buildUI()
 
     local function mkBtn(txt, col, fn)
         local b = Instance.new("TextButton")
-        b.Size = UDim2.new(1, 0, 0, 36)
+        b.Size = UDim2.new(1, 0, 0, 35)
         b.BackgroundColor3 = col
         b.Text = txt
         b.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -643,6 +684,20 @@ local function buildUI()
         end)
         return b
     end
+
+    UI.recordBtn = mkBtn("⏺️ تسجيل المسار : جاري التسجيل ✅", Color3.fromRGB(38, 138, 86), function()
+        Config.RecordingEnabled = not Config.RecordingEnabled
+        syncRecordButton()
+        updateStatusText(Config.RecordingEnabled and "تم تفعيل تسجيل المسار" or "تم إيقاف تسجيل المسار")
+    end)
+
+    UI.saveRouteBtn = mkBtn("💾 حفظ المسار المسجل", Color3.fromRGB(65, 115, 200), function()
+        saveRecordedRoute()
+    end)
+
+    UI.replayBtn = mkBtn("📂 تحميل المسار المحفوظ", Color3.fromRGB(58, 98, 175), function()
+        loadSavedRouteToTrail()
+    end)
 
     UI.returnBtn = mkBtn("↩️ رجوع تدريجي عبر المسار : جاهز", Color3.fromRGB(52, 92, 175), function()
         task.spawn(executeGradualReturn)
@@ -673,7 +728,7 @@ local function buildUI()
     end)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, 0, 0, 48)
+    lbl.Size = UDim2.new(1, 0, 0, 52)
     lbl.BackgroundTransparency = 1
     lbl.Text = ""
     lbl.TextColor3 = Color3.fromRGB(195, 215, 240)
@@ -683,6 +738,7 @@ local function buildUI()
     lbl.Parent = win
     UI.statusLbl = lbl
 
+    syncRecordButton()
     syncSpeedButton()
     updateStatusText()
 end
