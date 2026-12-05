@@ -17,10 +17,10 @@ local Modes = {
 
 local cfg = {
 	mIdx = 1,
-	rec = true,
-	g = true,
-	p = true,
-	v = true,
+	rec = false,
+	g = false,
+	p = false,
+	v = false,
 	spd = 22,
 	curSpd = 16,
 	stepD = 5,
@@ -41,7 +41,6 @@ local st = {
 	totalShown = 0,
 	gui = nil,
 	win = nil,
-	scWin = nil,
 	statusLbl = nil,
 	moveBtn = nil,
 	rangeBtn = nil,
@@ -58,7 +57,8 @@ local st = {
 	alertSub = nil,
 	radar = nil,
 	tabPages = {},
-	tabButtons = {}
+	tabButtons = {},
+	floatingBtns = {}
 }
 
 local function getPlayerGui()
@@ -69,6 +69,81 @@ local function getPlayerGui()
 		return lp:WaitForChild("PlayerGui", 10)
 	end)
 	return ok and waited or nil
+end
+
+local function makeDraggable(frame)
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	frame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput and dragStart and startPos then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- إدارة الأزرار العائمة الديناميكية للميزات المفعّلة فقط
+local function updateFloatingButton(key, isActive, labelText, bgColor, idx, onTrigger)
+	if not st.gui then return end
+	local existing = st.floatingBtns[key]
+
+	if isActive then
+		if not existing or not existing.Parent then
+			local fb = Instance.new("TextButton")
+			fb.Name = "Float_" .. key
+			fb.Size = UDim2.new(0, 96, 0, 28)
+			fb.Position = UDim2.new(0.84, 0, 0.14 + (idx - 1) * 0.06, 0)
+			fb.BackgroundColor3 = bgColor
+			fb.BorderSizePixel = 0
+			fb.Text = labelText
+			fb.TextColor3 = Color3.fromRGB(255, 255, 255)
+			fb.Font = Enum.Font.SourceSansBold
+			fb.TextSize = 12
+			fb.ZIndex = 20
+			fb.Parent = st.gui
+			makeDraggable(fb)
+
+			fb.MouseButton1Click:Connect(function()
+				onTrigger()
+			end)
+			st.floatingBtns[key] = fb
+		else
+			existing.Text = labelText
+			existing.BackgroundColor3 = bgColor
+		end
+	else
+		if existing and existing.Parent then
+			pcall(function() existing:Destroy() end)
+		end
+		st.floatingBtns[key] = nil
+	end
 end
 
 local function isItemOrNonCharacter(obj)
@@ -174,6 +249,8 @@ local function pushToast(title, sub)
 	end)
 end
 
+local Actions
+
 local function syncMainButtons()
 	local md = Modes[cfg.mIdx] or Modes[1]
 	if st.rangeBtn then
@@ -199,6 +276,16 @@ local function syncMainButtons()
 	end
 	if st.spdBtn then
 		st.spdBtn.Text = tostring(cfg.spd)
+	end
+
+	-- تحديث الأزرار العائمة للميزات المفعّلة فقط
+	if Actions then
+		updateFloatingButton("guard", cfg.g, "🟨 الحراس", Color3.fromRGB(165, 130, 25), 1, Actions.toggleGuard)
+		updateFloatingButton("cop",   cfg.p, "🟥 الشرطة", Color3.fromRGB(170, 48, 62), 2, Actions.toggleCop)
+		updateFloatingButton("civ",   cfg.v, "🟩 المدنيين", Color3.fromRGB(36, 138, 76), 3, Actions.toggleCiv)
+		updateFloatingButton("rec",   cfg.rec, "⏺️ تسجيل", Color3.fromRGB(38, 115, 135), 4, Actions.toggleRec)
+		updateFloatingButton("move",  cfg.moving, "⏹️ إيقاف التنقل", Color3.fromRGB(165, 58, 72), 5, Actions.runMove)
+		updateFloatingButton("spd",   cfg.spd ~= 16, "⚡ سرعة: " .. tostring(cfg.spd), Color3.fromRGB(52, 88, 165), 6, Actions.cycleSpeed)
 	end
 end
 
@@ -328,8 +415,11 @@ local function scanCharactersAI(myRoot)
 	clearAllHighlights()
 	clearAllRadarDots()
 	local mode = Modes[cfg.mIdx] or Modes[1]
-	if not myRoot then
+	if not myRoot or (not cfg.g and not cfg.p and not cfg.v) then
 		st.totalShown = 0
+		if not cfg.moving then
+			setStatus("الكشف متوقف")
+		end
 		return
 	end
 	if mode.loadN > 0 then
@@ -413,6 +503,7 @@ local function stopMove()
 		st.moveBtn.Text = "تنقل"
 		st.moveBtn.BackgroundColor3 = Color3.fromRGB(45, 92, 175)
 	end
+	syncMainButtons()
 end
 
 local function runGradualMove()
@@ -434,6 +525,7 @@ local function runGradualMove()
 	st.moveBtn.Text = "إيقاف"
 	st.moveBtn.BackgroundColor3 = Color3.fromRGB(165, 58, 72)
 	st.banner.Visible = true
+	syncMainButtons()
 
 	local tot = #st.pts
 	for i = tot, 1, -1 do
@@ -524,7 +616,7 @@ local function removeRealismAndJunk()
 	setStatus("شال الواقعية والعشب (" .. tostring(removed) .. ")")
 end
 
-local Actions = {
+Actions = {
 	cycleRange = function()
 		cfg.mIdx = (cfg.mIdx % #Modes) + 1
 		syncMainButtons()
@@ -533,17 +625,17 @@ local Actions = {
 	toggleGuard = function()
 		cfg.g = not cfg.g
 		syncMainButtons()
-		setStatus("تبديل الحراس")
+		setStatus(cfg.g and "تم تفعيل الحراس" or "تم إيقاف الحراس")
 	end,
 	toggleCop = function()
 		cfg.p = not cfg.p
 		syncMainButtons()
-		setStatus("تبديل الشرطة")
+		setStatus(cfg.p and "تم تفعيل الشرطة" or "تم إيقاف الشرطة")
 	end,
 	toggleCiv = function()
 		cfg.v = not cfg.v
 		syncMainButtons()
-		setStatus("تبديل المدنيين")
+		setStatus(cfg.v and "تم تفعيل المدنيين" or "تم إيقاف المدنيين")
 	end,
 	runMove = function()
 		task.spawn(runGradualMove)
@@ -551,7 +643,7 @@ local Actions = {
 	toggleRec = function()
 		cfg.rec = not cfg.rec
 		syncMainButtons()
-		setStatus("تبديل تسجيل المسار")
+		setStatus(cfg.rec and "تم تفعيل تسجيل المسار" or "تم إيقاف تسجيل المسار")
 	end,
 	clearPts = function()
 		stopMove()
@@ -565,47 +657,9 @@ local Actions = {
 	cycleSpeed = function()
 		cfg.spd = (cfg.spd == 22) and 28 or ((cfg.spd == 28) and 16 or 22)
 		syncMainButtons()
-		setStatus("تبديل السرعة")
+		setStatus("السرعة: " .. tostring(cfg.spd))
 	end
 }
-
-local function makeDraggable(frame)
-	local dragging = false
-	local dragInput = nil
-	local dragStart = nil
-	local startPos = nil
-
-	frame.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = frame.Position
-			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-				end
-			end)
-		end
-	end)
-
-	frame.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			dragInput = input
-		end
-	end)
-
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and input == dragInput and dragStart and startPos then
-			local delta = input.Position - dragStart
-			frame.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
-		end
-	end)
-end
 
 local function selectTab(id)
 	for k, page in pairs(st.tabPages) do
@@ -625,16 +679,15 @@ end
 local function buildUI()
 	local pg = getPlayerGui()
 	if not pg then return end
-	local old = pg:FindFirstChild("ExactStyleMenuUI")
+	local old = pg:FindFirstChild("CleanDynamicFloatUI")
 	if old then pcall(function() old:Destroy() end) end
 
 	local sg = Instance.new("ScreenGui")
-	sg.Name = "ExactStyleMenuUI"
+	sg.Name = "CleanDynamicFloatUI"
 	sg.ResetOnSpawn = false
 	sg.Parent = pg
 	st.gui = sg
 
-	-- زر مصغّر عائم شبيه بزر HD بالصورة الثانية
 	local miniBtn = Instance.new("TextButton")
 	miniBtn.Size = UDim2.new(0, 42, 0, 42)
 	miniBtn.Position = UDim2.new(0.03, 0, 0.08, 0)
@@ -647,441 +700,9 @@ local function buildUI()
 	miniBtn.Parent = sg
 	makeDraggable(miniBtn)
 
-	-- القائمة الرئيسية بستايل داكن حديث مقسّم لعمودين مثل الصورة الثانية
 	local win = Instance.new("Frame")
 	win.Size = UDim2.new(0, 440, 0, 286)
 	win.Position = UDim2.new(0.5, -220, 0.2, 0)
 	win.BackgroundColor3 = Color3.fromRGB(26, 31, 48)
 	win.BorderSizePixel = 0
-	win.Parent = sg
-	st.win = win
-	makeDraggable(win)
-
-	-- شريط علوي (اسم اللاعب/الشارة + أزرار - و X)
-	local topBar = Instance.new("Frame")
-	topBar.Size = UDim2.new(1, 0, 0, 34)
-	topBar.BackgroundColor3 = Color3.fromRGB(30, 36, 56)
-	topBar.BorderSizePixel = 0
-	topBar.Parent = win
-
-	local badge = Instance.new("TextLabel")
-	badge.Size = UDim2.new(0, 28, 0, 22)
-	badge.Position = UDim2.new(0, 10, 0, 6)
-	badge.BackgroundColor3 = Color3.fromRGB(48, 88, 175)
-	badge.BorderSizePixel = 0
-	badge.Text = "AI"
-	badge.TextColor3 = Color3.fromRGB(255, 255, 255)
-	badge.Font = Enum.Font.SourceSansBold
-	badge.TextSize = 13
-	badge.Parent = topBar
-
-	local headTitle = Instance.new("TextLabel")
-	headTitle.Size = UDim2.new(1, -120, 1, 0)
-	headTitle.Position = UDim2.new(0, 44, 0, 0)
-	headTitle.BackgroundTransparency = 1
-	headTitle.Text = tostring(lp.DisplayName or lp.Name) .. "  •  AI Menu"
-	headTitle.TextColor3 = Color3.fromRGB(238, 244, 255)
-	headTitle.Font = Enum.Font.SourceSansBold
-	headTitle.TextSize = 14
-	headTitle.TextXAlignment = Enum.TextXAlignment.Left
-	headTitle.Parent = topBar
-
-	local minBtn = Instance.new("TextButton")
-	minBtn.Size = UDim2.new(0, 26, 0, 22)
-	minBtn.Position = UDim2.new(1, -60, 0, 6)
-	minBtn.BackgroundColor3 = Color3.fromRGB(44, 52, 76)
-	minBtn.BorderSizePixel = 0
-	minBtn.Text = "-"
-	minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	minBtn.Font = Enum.Font.SourceSansBold
-	minBtn.TextSize = 15
-	minBtn.Parent = topBar
-
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.Size = UDim2.new(0, 26, 0, 22)
-	closeBtn.Position = UDim2.new(1, -30, 0, 6)
-	closeBtn.BackgroundColor3 = Color3.fromRGB(165, 52, 66)
-	closeBtn.BorderSizePixel = 0
-	closeBtn.Text = "X"
-	closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	closeBtn.Font = Enum.Font.SourceSansBold
-	closeBtn.TextSize = 13
-	closeBtn.Parent = topBar
-
-	local body = Instance.new("Frame")
-	body.Size = UDim2.new(1, 0, 1, -60)
-	body.Position = UDim2.new(0, 0, 0, 34)
-	body.BackgroundTransparency = 1
-	body.Parent = win
-
-	minBtn.MouseButton1Click:Connect(function()
-		body.Visible = not body.Visible
-		win.Size = body.Visible and UDim2.new(0, 440, 0, 286) or UDim2.new(0, 440, 0, 60)
-	end)
-
-	closeBtn.MouseButton1Click:Connect(function()
-		win.Visible = false
-	end)
-
-	miniBtn.MouseButton1Click:Connect(function()
-		win.Visible = not win.Visible
-	end)
-
-	-- عمود القائمة الجانبية (يسار)
-	local side = Instance.new("Frame")
-	side.Size = UDim2.new(0, 128, 1, 0)
-	side.BackgroundColor3 = Color3.fromRGB(25, 30, 46)
-	side.BorderSizePixel = 0
-	side.Parent = body
-
-	-- عمود البطاقات (يمين)
-	local rightPanel = Instance.new("Frame")
-	rightPanel.Size = UDim2.new(1, -134, 1, -6)
-	rightPanel.Position = UDim2.new(0, 131, 0, 3)
-	rightPanel.BackgroundColor3 = Color3.fromRGB(29, 34, 52)
-	rightPanel.BorderSizePixel = 0
-	rightPanel.Parent = body
-
-	local function makeCard(parent, y, title, sub, btnText, btnColor, onClick)
-		local card = Instance.new("Frame")
-		card.Size = UDim2.new(1, -10, 0, 44)
-		card.Position = UDim2.new(0, 5, 0, y)
-		card.BackgroundColor3 = Color3.fromRGB(36, 42, 64)
-		card.BorderSizePixel = 0
-		card.Parent = parent
-
-		local tLbl = Instance.new("TextLabel")
-		tLbl.Size = UDim2.new(1, -96, 0, 20)
-		tLbl.Position = UDim2.new(0, 10, 0, 4)
-		tLbl.BackgroundTransparency = 1
-		tLbl.Text = title
-		tLbl.TextColor3 = Color3.fromRGB(240, 246, 255)
-		tLbl.Font = Enum.Font.SourceSansBold
-		tLbl.TextSize = 14
-		tLbl.TextXAlignment = Enum.TextXAlignment.Left
-		tLbl.Parent = card
-
-		local sLbl = Instance.new("TextLabel")
-		sLbl.Size = UDim2.new(1, -96, 0, 16)
-		sLbl.Position = UDim2.new(0, 10, 0, 23)
-		sLbl.BackgroundTransparency = 1
-		sLbl.Text = sub
-		sLbl.TextColor3 = Color3.fromRGB(165, 178, 205)
-		sLbl.Font = Enum.Font.SourceSans
-		sLbl.TextSize = 12
-		sLbl.TextXAlignment = Enum.TextXAlignment.Left
-		sLbl.Parent = card
-
-		local actBtn = Instance.new("TextButton")
-		actBtn.Size = UDim2.new(0, 82, 0, 28)
-		actBtn.Position = UDim2.new(1, -88, 0, 8)
-		actBtn.BackgroundColor3 = btnColor
-		actBtn.BorderSizePixel = 0
-		actBtn.Text = btnText
-		actBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-		actBtn.Font = Enum.Font.SourceSansBold
-		actBtn.TextSize = 12
-		actBtn.Parent = card
-		actBtn.MouseButton1Click:Connect(function()
-			onClick(actBtn)
-		end)
-		return actBtn
-	end
-
-	local tabDefs = {
-		{ id = "detect", label = "🎯 كشف الكل" },
-		{ id = "range",  label = "📡 النطاق واللاق" },
-		{ id = "move",   label = "🚀 المسار والسرعة" },
-		{ id = "clean",  label = "🧹 إزالة الواقعية" },
-		{ id = "keys",   label = "⌨️ الاختصارات" }
-	}
-
-	st.tabPages = {}
-	st.tabButtons = {}
-
-	for idx, td in ipairs(tabDefs) do
-		local tb = Instance.new("TextButton")
-		tb.Size = UDim2.new(1, -8, 0, 34)
-		tb.Position = UDim2.new(0, 4, 0, 6 + (idx - 1) * 38)
-		tb.BackgroundColor3 = Color3.fromRGB(25, 30, 46)
-		tb.BorderSizePixel = 0
-		tb.Text = td.label
-		tb.TextColor3 = Color3.fromRGB(162, 176, 204)
-		tb.Font = Enum.Font.SourceSansBold
-		tb.TextSize = 13
-		tb.Parent = side
-		st.tabButtons[td.id] = tb
-
-		local page = Instance.new("Frame")
-		page.Size = UDim2.new(1, 0, 1, 0)
-		page.BackgroundTransparency = 1
-		page.Visible = false
-		page.Parent = rightPanel
-		st.tabPages[td.id] = page
-
-		tb.MouseButton1Click:Connect(function()
-			selectTab(td.id)
-		end)
-	end
-
-	-- تبويب 1: كشف كل الشخصيات والنسخ
-	local pDetect = st.tabPages.detect
-	st.guardBtn = makeCard(pDetect, 6, "🟨 الحراس (أصفر)", "رصد كل نسخ الحراس بالذكاء الاصطناعي", "مفعل", Color3.fromRGB(165, 130, 25), Actions.toggleGuard)
-	st.copBtn   = makeCard(pDetect, 56, "🟥 الشرطة (أحمر)", "رصد كل نسخ الشرطة ودورياتهم", "مفعل", Color3.fromRGB(170, 48, 62), Actions.toggleCop)
-	st.civBtn   = makeCard(pDetect, 106, "🟩 المدنيين (أخضر)", "رصد كل المدنيين بدون الأيتمات", "مفعل", Color3.fromRGB(36, 138, 76), Actions.toggleCiv)
-
-	-- تبويب 2: النطاق ومستوى اللاق
-	local pRange = st.tabPages.range
-	st.rangeBtn = makeCard(pRange, 6, "📡 تحديد مساحة الكشف", "ضعيف (بلا لاق) / متوسط / قوي (لاق قوي)", Modes[cfg.mIdx].name, Color3.fromRGB(36, 128, 86), Actions.cycleRange)
-	makeCard(pRange, 56, "🧭 الرادار والتنبيه", "إظهار القادمين من الأمام والخلف", "شغال", Color3.fromRGB(48, 88, 165), function()
-		if st.radar then st.radar.Visible = not st.radar.Visible end
-	end)
-
-	-- تبويب 3: المسار والسرعة
-	local pMove = st.tabPages.move
-	st.moveBtn = makeCard(pMove, 6, "🚀 تنقل تدريجي", "العودة عبر المسار مع نسبة مئوية", "تنقل", Color3.fromRGB(45, 92, 175), Actions.runMove)
-	st.recBtn  = makeCard(pMove, 56, "⏺️ تسجيل المسار", "حفظ نقاط حركتك تلقائياً أثناء اللعب", "مفعل", Color3.fromRGB(36, 128, 86), Actions.toggleRec)
-	makeCard(pMove, 106, "🗑️ حذف المسار", "تصفير المسار المسجل والبدء من جديد", "حذف", Color3.fromRGB(145, 55, 65), Actions.clearPts)
-	st.spdBtn  = makeCard(pMove, 156, "⚡ سرعة تدريجية", "تبديل السرعة بشكل تدريجي وسلس", tostring(cfg.spd), Color3.fromRGB(52, 88, 165), Actions.cycleSpeed)
-
-	-- تبويب 4: إزالة الواقعية والعشب واللاق
-	local pClean = st.tabPages.clean
-	makeCard(pClean, 6, "🧹 حذف الواقعية والعشب", "يشيل التأثيرات، العشب، والزوائد الثقيلة", "تنظيف", Color3.fromRGB(55, 92, 168), Actions.cleanLag)
-
-	-- تبويب 5: قائمة الاختصارات العائمة
-	local pKeys = st.tabPages.keys
-	makeCard(pKeys, 6, "📌 اختصارات عائمة", "تبقى على الشاشة وتفعل الميزات الرئيسية", "تبديل", Color3.fromRGB(82, 58, 155), function()
-		if st.scWin then st.scWin.Visible = not st.scWin.Visible end
-	end)
-
-	-- شريط سفلي للحالة
-	local foot = Instance.new("Frame")
-	foot.Size = UDim2.new(1, 0, 0, 26)
-	foot.Position = UDim2.new(0, 0, 1, -26)
-	foot.BackgroundColor3 = Color3.fromRGB(24, 29, 45)
-	foot.BorderSizePixel = 0
-	foot.Parent = win
-
-	st.statusLbl = Instance.new("TextLabel")
-	st.statusLbl.Size = UDim2.new(1, -12, 1, 0)
-	st.statusLbl.Position = UDim2.new(0, 6, 0, 0)
-	st.statusLbl.BackgroundTransparency = 1
-	st.statusLbl.Text = "جاهز ✅"
-	st.statusLbl.TextColor3 = Color3.fromRGB(165, 215, 255)
-	st.statusLbl.Font = Enum.Font.SourceSansBold
-	st.statusLbl.TextSize = 13
-	st.statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-	st.statusLbl.Parent = foot
-
-	-- قائمة الاختصارات العائمة على الشاشة
-	local scWin = Instance.new("Frame")
-	scWin.Size = UDim2.new(0, 184, 0, 272)
-	scWin.Position = UDim2.new(0.76, 0, 0.2, 0)
-	scWin.BackgroundColor3 = Color3.fromRGB(25, 30, 46)
-	scWin.BorderSizePixel = 0
-	scWin.Visible = true
-	scWin.Parent = sg
-	st.scWin = scWin
-	makeDraggable(scWin)
-
-	local scHead = Instance.new("TextLabel")
-	scHead.Size = UDim2.new(1, -28, 0, 24)
-	scHead.Position = UDim2.new(0, 8, 0, 2)
-	scHead.BackgroundTransparency = 1
-	scHead.Text = "اختصارات عائمة"
-	scHead.TextColor3 = Color3.fromRGB(238, 244, 255)
-	scHead.Font = Enum.Font.SourceSansBold
-	scHead.TextSize = 13
-	scHead.TextXAlignment = Enum.TextXAlignment.Left
-	scHead.Parent = scWin
-
-	local scX = Instance.new("TextButton")
-	scX.Size = UDim2.new(0, 20, 0, 20)
-	scX.Position = UDim2.new(1, -24, 0, 4)
-	scX.BackgroundColor3 = Color3.fromRGB(165, 52, 66)
-	scX.BorderSizePixel = 0
-	scX.Text = "X"
-	scX.TextColor3 = Color3.fromRGB(255, 255, 255)
-	scX.Font = Enum.Font.SourceSansBold
-	scX.TextSize = 12
-	scX.Parent = scWin
-	scX.MouseButton1Click:Connect(function()
-		scWin.Visible = false
-	end)
-
-	local shortcutsList = {
-		{ "[F1] النطاق", Color3.fromRGB(36, 128, 86), Actions.cycleRange },
-		{ "[F2] حراس", Color3.fromRGB(165, 130, 25), Actions.toggleGuard },
-		{ "[F3] شرطة", Color3.fromRGB(170, 48, 62), Actions.toggleCop },
-		{ "[F4] مدنيين", Color3.fromRGB(36, 138, 76), Actions.toggleCiv },
-		{ "[R] تنقل", Color3.fromRGB(45, 92, 175), Actions.runMove },
-		{ "[T] تسجيل", Color3.fromRGB(38, 115, 135), Actions.toggleRec },
-		{ "[X] حذف", Color3.fromRGB(145, 55, 65), Actions.clearPts },
-		{ "[L] لاق", Color3.fromRGB(55, 92, 168), Actions.cleanLag },
-		{ "[V] سرعة", Color3.fromRGB(52, 88, 165), Actions.cycleSpeed }
-	}
-
-	for idx, item in ipairs(shortcutsList) do
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(1, -10, 0, 24)
-		b.Position = UDim2.new(0, 5, 0, 26 + (idx - 1) * 27)
-		b.BackgroundColor3 = item[2]
-		b.BorderSizePixel = 0
-		b.Text = item[1]
-		b.TextColor3 = Color3.fromRGB(255, 255, 255)
-		b.Font = Enum.Font.SourceSansBold
-		b.TextSize = 12
-		b.Parent = scWin
-		b.MouseButton1Click:Connect(function()
-			item[3]()
-		end)
-	end
-
-	-- الرادار
-	st.radar = Instance.new("Frame")
-	st.radar.Size = UDim2.new(0, 92, 0, 92)
-	st.radar.Position = UDim2.new(0.03, 0, 0.28, 0)
-	st.radar.BackgroundColor3 = Color3.fromRGB(25, 30, 46)
-	st.radar.BorderSizePixel = 0
-	st.radar.ZIndex = 12
-	st.radar.Parent = sg
-	makeDraggable(st.radar)
-
-	local me = Instance.new("Frame")
-	me.Size = UDim2.new(0, 7, 0, 7)
-	me.AnchorPoint = Vector2.new(0.5, 0.5)
-	me.Position = UDim2.new(0.5, 0, 0.5, 0)
-	me.BackgroundColor3 = Color3.fromRGB(95, 215, 255)
-	me.BorderSizePixel = 0
-	me.ZIndex = 16
-	me.Parent = st.radar
-
-	-- بانر التنقل والنسبة المئوية
-	st.banner = Instance.new("Frame")
-	st.banner.Size = UDim2.new(0, 240, 0, 48)
-	st.banner.Position = UDim2.new(0.5, -120, 0.05, 0)
-	st.banner.BackgroundColor3 = Color3.fromRGB(25, 30, 46)
-	st.banner.BorderSizePixel = 0
-	st.banner.Visible = false
-	st.banner.ZIndex = 22
-	st.banner.Parent = sg
-
-	local bt = Instance.new("TextLabel")
-	bt.Size = UDim2.new(0.7, -8, 0, 18)
-	bt.Position = UDim2.new(0, 8, 0, 4)
-	bt.BackgroundTransparency = 1
-	bt.Text = "🚀 جاري التنقل"
-	bt.TextColor3 = Color3.fromRGB(255, 255, 255)
-	bt.Font = Enum.Font.SourceSansBold
-	bt.TextSize = 14
-	bt.TextXAlignment = Enum.TextXAlignment.Left
-	bt.ZIndex = 23
-	bt.Parent = st.banner
-
-	st.pct = Instance.new("TextLabel")
-	st.pct.Size = UDim2.new(0.3, -8, 0, 18)
-	st.pct.Position = UDim2.new(0.7, 0, 0, 4)
-	st.pct.BackgroundTransparency = 1
-	st.pct.Text = "0%"
-	st.pct.TextColor3 = Color3.fromRGB(110, 235, 165)
-	st.pct.Font = Enum.Font.SourceSansBold
-	st.pct.TextSize = 14
-	st.pct.TextXAlignment = Enum.TextXAlignment.Right
-	st.pct.ZIndex = 23
-	st.pct.Parent = st.banner
-
-	local bg = Instance.new("Frame")
-	bg.Size = UDim2.new(1, -16, 0, 8)
-	bg.Position = UDim2.new(0, 8, 0, 30)
-	bg.BackgroundColor3 = Color3.fromRGB(40, 46, 68)
-	bg.BorderSizePixel = 0
-	bg.ZIndex = 23
-	bg.Parent = st.banner
-
-	st.fill = Instance.new("Frame")
-	st.fill.Size = UDim2.new(0, 0, 1, 0)
-	st.fill.BackgroundColor3 = Color3.fromRGB(52, 195, 115)
-	st.fill.BorderSizePixel = 0
-	st.fill.ZIndex = 24
-	st.fill.Parent = bg
-
-	-- إشعار منبثق مشابه لبطاقة الإشعار بالصورة الثانية
-	st.alert = Instance.new("Frame")
-	st.alert.Size = UDim2.new(0, 250, 0, 46)
-	st.alert.Position = UDim2.new(1, -264, 1, -64)
-	st.alert.BackgroundColor3 = Color3.fromRGB(34, 40, 62)
-	st.alert.BorderSizePixel = 0
-	st.alert.Visible = false
-	st.alert.ZIndex = 25
-	st.alert.Parent = sg
-
-	st.alertTitle = Instance.new("TextLabel")
-	st.alertTitle.Size = UDim2.new(1, -12, 0, 18)
-	st.alertTitle.Position = UDim2.new(0, 8, 0, 4)
-	st.alertTitle.BackgroundTransparency = 1
-	st.alertTitle.Text = ""
-	st.alertTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
-	st.alertTitle.Font = Enum.Font.SourceSansBold
-	st.alertTitle.TextSize = 13
-	st.alertTitle.TextXAlignment = Enum.TextXAlignment.Left
-	st.alertTitle.ZIndex = 26
-	st.alertTitle.Parent = st.alert
-
-	st.alertSub = Instance.new("TextLabel")
-	st.alertSub.Size = UDim2.new(1, -12, 0, 20)
-	st.alertSub.Position = UDim2.new(0, 8, 0, 22)
-	st.alertSub.BackgroundTransparency = 1
-	st.alertSub.Text = ""
-	st.alertSub.TextColor3 = Color3.fromRGB(175, 192, 222)
-	st.alertSub.Font = Enum.Font.SourceSans
-	st.alertSub.TextSize = 12
-	st.alertSub.TextXAlignment = Enum.TextXAlignment.Left
-	st.alertSub.ZIndex = 26
-	st.alertSub.Parent = st.alert
-
-	selectTab("detect")
-	syncMainButtons()
-	pushToast("أهلاً بك يا بطل 🚀", "القائمة والذكاء الاصطناعي جاهزان")
-end
-
-UserInputService.InputBegan:Connect(function(input, processed)
-	if processed then return end
-	local k = input.KeyCode
-	if k == Enum.KeyCode.F1 then Actions.cycleRange()
-	elseif k == Enum.KeyCode.F2 then Actions.toggleGuard()
-	elseif k == Enum.KeyCode.F3 then Actions.toggleCop()
-	elseif k == Enum.KeyCode.F4 then Actions.toggleCiv()
-	elseif k == Enum.KeyCode.R then Actions.runMove()
-	elseif k == Enum.KeyCode.T then Actions.toggleRec()
-	elseif k == Enum.KeyCode.X then Actions.clearPts()
-	elseif k == Enum.KeyCode.L then Actions.cleanLag()
-	elseif k == Enum.KeyCode.V then Actions.cycleSpeed()
-	end
-end)
-
-task.spawn(function()
-	pcall(buildUI)
-end)
-
-RunService.Heartbeat:Connect(function()
-	local r = getMyRoot()
-	if r and cfg.rec and not cfg.moving then
-		local last = st.pts[#st.pts]
-		if not last or (r.Position - last).Magnitude >= cfg.stepD then
-			if #st.pts >= cfg.maxPts then
-				table.remove(st.pts, 2)
-			end
-			table.insert(st.pts, r.Position)
-		end
-	end
-	local now = os.clock()
-	if (now - cfg.lastM) >= cfg.stepT then
-		cfg.lastM = now
-		pcall(stepGradualSpeed)
-	end
-	local md = Modes[cfg.mIdx] or Modes[1]
-	if (now - cfg.lastS) >= md.interval then
-		cfg.lastS = now
-		pcall(function() scanCharactersAI(r) end)
-	end
-end)
+	win.
