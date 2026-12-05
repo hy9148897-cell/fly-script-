@@ -10,9 +10,9 @@ if not lp then
 end
 
 local Modes = {
-	{ name = "ضعيف (بلا لاق)",  range = 100,  interval = 0.35, loadN = 0 },
-	{ name = "متوسط (لاق خفيف)", range = 350,  interval = 0.14, loadN = 90 },
-	{ name = "قوي (لاق قوي)",   range = 1200, interval = 0.04, loadN = 850 }
+	{ name = "ضعيف",  range = 100,  interval = 0.35 },
+	{ name = "متوسط", range = 350,  interval = 0.14 },
+	{ name = "قوي",   range = 1200, interval = 0.05 }
 }
 
 local cfg = {
@@ -21,24 +21,26 @@ local cfg = {
 	g = false,
 	p = false,
 	v = false,
+	autoLagAI = false,
 	spd = 22,
 	curSpd = 16,
 	stepD = 5,
-	maxPts = 85,
+	maxPts = 80,
 	stepT = 0.06,
 	moving = false,
 	cancel = false,
 	sid = 0,
 	lastS = 0,
 	lastM = 0,
+	lastL = 0,
 	lastA = 0
 }
 
 local st = {
 	pts = {},
 	highlights = {},
-	radarDots = {},
 	totalShown = 0,
+	lastCleaned = 0,
 	gui = nil,
 	win = nil,
 	statusLbl = nil,
@@ -49,17 +51,20 @@ local st = {
 	civBtn = nil,
 	recBtn = nil,
 	spdBtn = nil,
+	lagBtn = nil,
 	banner = nil,
 	pct = nil,
 	fill = nil,
 	alert = nil,
-	alertTitle = nil,
-	alertSub = nil,
-	radar = nil,
+	alertTxt = nil,
 	tabPages = {},
 	tabButtons = {},
-	floatingBtns = {}
+	floatingBtns = {},
+	aiReplyLbl = nil,
+	aiInputBox = nil
 }
+
+local Actions
 
 local function getPlayerGui()
 	if not lp then return nil end
@@ -109,23 +114,22 @@ local function makeDraggable(frame)
 	end)
 end
 
--- إدارة الأزرار العائمة الديناميكية للميزات المفعّلة فقط
 local function updateFloatingButton(key, isActive, labelText, bgColor, idx, onTrigger)
-	if not st.gui then return end
+	if not st.gui or not st.gui.Parent then return end
 	local existing = st.floatingBtns[key]
 
 	if isActive then
 		if not existing or not existing.Parent then
 			local fb = Instance.new("TextButton")
 			fb.Name = "Float_" .. key
-			fb.Size = UDim2.new(0, 96, 0, 28)
-			fb.Position = UDim2.new(0.84, 0, 0.14 + (idx - 1) * 0.06, 0)
+			fb.Size = UDim2.new(0, 76, 0, 24)
+			fb.Position = UDim2.new(0.87, 0, 0.14 + (idx - 1) * 0.055, 0)
 			fb.BackgroundColor3 = bgColor
 			fb.BorderSizePixel = 0
 			fb.Text = labelText
 			fb.TextColor3 = Color3.fromRGB(255, 255, 255)
 			fb.Font = Enum.Font.SourceSansBold
-			fb.TextSize = 12
+			fb.TextSize = 11
 			fb.ZIndex = 20
 			fb.Parent = st.gui
 			makeDraggable(fb)
@@ -144,6 +148,26 @@ local function updateFloatingButton(key, isActive, labelText, bgColor, idx, onTr
 		end
 		st.floatingBtns[key] = nil
 	end
+end
+
+local function findCharacterAnchor(model)
+	if not model or not model.Parent then return nil end
+	local hrp = model:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then return hrp end
+	local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
+	if torso and torso:IsA("BasePart") then return torso end
+	local head = model:FindFirstChild("Head")
+	if head and head:IsA("BasePart") then return head end
+	if model.PrimaryPart and model.PrimaryPart:IsA("BasePart") then return model.PrimaryPart end
+	return nil
+end
+
+local function getMyRoot()
+	local c = lp and lp.Character
+	if not c or not c.Parent then return nil end
+	local h = c:FindFirstChildOfClass("Humanoid")
+	if h and h.Health <= 0 then return nil end
+	return findCharacterAnchor(c)
 end
 
 local function isItemOrNonCharacter(obj)
@@ -189,18 +213,6 @@ local function isItemOrNonCharacter(obj)
 	return false
 end
 
-local function findCharacterAnchor(model)
-	if not model or not model.Parent then return nil end
-	local hrp = model:FindFirstChild("HumanoidRootPart")
-	if hrp and hrp:IsA("BasePart") then return hrp end
-	local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
-	if torso and torso:IsA("BasePart") then return torso end
-	local head = model:FindFirstChild("Head")
-	if head and head:IsA("BasePart") then return head end
-	if model.PrimaryPart and model.PrimaryPart:IsA("BasePart") then return model.PrimaryPart end
-	return nil
-end
-
 local function isRealCharacterModel(model, plr)
 	if not model or not model:IsA("Model") or not model.Parent then return false end
 	if isItemOrNonCharacter(model) then return false end
@@ -223,33 +235,24 @@ local function isRealCharacterModel(model, plr)
 	return false
 end
 
-local function getMyRoot()
-	local c = lp and lp.Character
-	if not c or not c.Parent then return nil end
-	local h = c:FindFirstChildOfClass("Humanoid")
-	if h and h.Health <= 0 then return nil end
-	return findCharacterAnchor(c)
-end
-
 local function setStatus(txt)
 	if st.statusLbl and st.statusLbl.Parent then
-		st.statusLbl.Text = tostring(txt) .. "  |  الكل: " .. tostring(st.totalShown) .. "  |  السرعة: " .. math.floor(cfg.curSpd) .. "  |  النقاط: " .. #st.pts
+		st.statusLbl.Text = tostring(txt) .. " | " .. tostring(st.totalShown) .. " | S:" .. math.floor(cfg.curSpd) .. " | P:" .. #st.pts
 	end
 end
 
-local function pushToast(title, sub)
-	if not st.alert or not st.alertTitle or not st.alertSub then return end
-	st.alertTitle.Text = tostring(title)
-	st.alertSub.Text = tostring(sub)
+local function triggerAlert(roleName, whoName, dist, behind)
+	local now = os.clock()
+	if (now - cfg.lastA) < 2.0 or not st.alert or not st.alertTxt then return end
+	cfg.lastA = now
+	st.alertTxt.Text = "تنبيه: " .. roleName .. " (" .. tostring(whoName) .. ") " .. (behind and "وراك" or "قريب") .. " " .. math.floor(dist) .. "m"
 	st.alert.Visible = true
-	task.delay(2.0, function()
-		if st.alert and (os.clock() - cfg.lastA) >= 1.9 then
+	task.delay(1.75, function()
+		if st.alert and (os.clock() - cfg.lastA) >= 1.7 then
 			st.alert.Visible = false
 		end
 	end)
 end
-
-local Actions
 
 local function syncMainButtons()
 	local md = Modes[cfg.mIdx] or Modes[1]
@@ -259,33 +262,36 @@ local function syncMainButtons()
 			or ((cfg.mIdx == 2) and Color3.fromRGB(168, 126, 28) or Color3.fromRGB(168, 48, 62))
 	end
 	if st.guardBtn then
-		st.guardBtn.Text = cfg.g and "مفعل" or "مطفأ"
+		st.guardBtn.Text = cfg.g and "تشغيل" or "إطفاء"
 		st.guardBtn.BackgroundColor3 = cfg.g and Color3.fromRGB(165, 130, 25) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.copBtn then
-		st.copBtn.Text = cfg.p and "مفعل" or "مطفأ"
+		st.copBtn.Text = cfg.p and "تشغيل" or "إطفاء"
 		st.copBtn.BackgroundColor3 = cfg.p and Color3.fromRGB(170, 48, 62) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.civBtn then
-		st.civBtn.Text = cfg.v and "مفعل" or "مطفأ"
+		st.civBtn.Text = cfg.v and "تشغيل" or "إطفاء"
 		st.civBtn.BackgroundColor3 = cfg.v and Color3.fromRGB(36, 138, 76) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.recBtn then
-		st.recBtn.Text = cfg.rec and "مفعل" or "مطفأ"
+		st.recBtn.Text = cfg.rec and "تشغيل" or "إطفاء"
 		st.recBtn.BackgroundColor3 = cfg.rec and Color3.fromRGB(36, 128, 86) or Color3.fromRGB(58, 65, 88)
 	end
 	if st.spdBtn then
 		st.spdBtn.Text = tostring(cfg.spd)
 	end
+	if st.lagBtn then
+		st.lagBtn.Text = cfg.autoLagAI and "تلقائي" or "تنظيف"
+		st.lagBtn.BackgroundColor3 = cfg.autoLagAI and Color3.fromRGB(45, 135, 95) or Color3.fromRGB(55, 92, 168)
+	end
 
-	-- تحديث الأزرار العائمة للميزات المفعّلة فقط
 	if Actions then
-		updateFloatingButton("guard", cfg.g, "🟨 الحراس", Color3.fromRGB(165, 130, 25), 1, Actions.toggleGuard)
-		updateFloatingButton("cop",   cfg.p, "🟥 الشرطة", Color3.fromRGB(170, 48, 62), 2, Actions.toggleCop)
-		updateFloatingButton("civ",   cfg.v, "🟩 المدنيين", Color3.fromRGB(36, 138, 76), 3, Actions.toggleCiv)
-		updateFloatingButton("rec",   cfg.rec, "⏺️ تسجيل", Color3.fromRGB(38, 115, 135), 4, Actions.toggleRec)
-		updateFloatingButton("move",  cfg.moving, "⏹️ إيقاف التنقل", Color3.fromRGB(165, 58, 72), 5, Actions.runMove)
-		updateFloatingButton("spd",   cfg.spd ~= 16, "⚡ سرعة: " .. tostring(cfg.spd), Color3.fromRGB(52, 88, 165), 6, Actions.cycleSpeed)
+		updateFloatingButton("guard", cfg.g, "حراس", Color3.fromRGB(165, 130, 25), 1, Actions.toggleGuard)
+		updateFloatingButton("cop",   cfg.p, "شرطة", Color3.fromRGB(170, 48, 62), 2, Actions.toggleCop)
+		updateFloatingButton("civ",   cfg.v, "مدنيين", Color3.fromRGB(36, 138, 76), 3, Actions.toggleCiv)
+		updateFloatingButton("rec",   cfg.rec, "تسجيل", Color3.fromRGB(38, 115, 135), 4, Actions.toggleRec)
+		updateFloatingButton("move",  cfg.moving, "إيقاف", Color3.fromRGB(165, 58, 72), 5, Actions.runMove)
+		updateFloatingButton("spd",   cfg.spd ~= 16, "سرعة:" .. tostring(cfg.spd), Color3.fromRGB(52, 88, 165), 6, Actions.cycleSpeed)
 	end
 end
 
@@ -294,14 +300,6 @@ local function clearAllHighlights()
 		local h = st.highlights[i]
 		if h and h.Parent then pcall(function() h:Destroy() end) end
 		st.highlights[i] = nil
-	end
-end
-
-local function clearAllRadarDots()
-	for i = #st.radarDots, 1, -1 do
-		local d = st.radarDots[i]
-		if d and d.Parent then pcall(function() d:Destroy() end) end
-		st.radarDots[i] = nil
 	end
 end
 
@@ -316,41 +314,20 @@ local function aiSmartRole(plr, model)
 	if model then
 		table.insert(parts, model.Name)
 		local p, hops = model.Parent, 0
-		while p and p ~= workspace and hops < 6 do
+		while p and p ~= workspace and hops < 5 do
 			table.insert(parts, p.Name)
 			p = p.Parent
 			hops = hops + 1
 		end
-		for _, ch in ipairs(model:GetChildren()) do
-			if ch:IsA("StringValue") then
-				table.insert(parts, ch.Name .. " " .. ch.Value)
-			elseif ch:IsA("Tool") then
-				table.insert(parts, "tool:" .. ch.Name)
-			end
-		end
-		local okAttr, attrs = pcall(function() return model:GetAttributes() end)
-		if okAttr and type(attrs) == "table" then
-			for k, v in pairs(attrs) do
-				if type(v) == "string" then
-					table.insert(parts, tostring(k) .. " " .. v)
-				end
-			end
-		end
 	end
 	local txt = string.lower(table.concat(parts, " "))
-	if string.find(txt, "guard") or string.find(txt, "bodyguard") or string.find(txt, "bouncer") then
-		guardScore = guardScore + 6
-	end
-	if string.find(txt, "sec") or string.find(txt, "حارس") or string.find(txt, "حراس") or string.find(txt, "امن") or string.find(txt, "أمن") then
+	if string.find(txt, "guard") or string.find(txt, "sec") or string.find(txt, "حارس") or string.find(txt, "امن") or string.find(txt, "أمن") then
 		guardScore = guardScore + 5
 	end
-	if string.find(txt, "police") or string.find(txt, "swat") or string.find(txt, "sheriff") then
-		copScore = copScore + 6
-	end
-	if string.find(txt, "cop") or string.find(txt, "officer") or string.find(txt, "شرط") or string.find(txt, "دور") then
+	if string.find(txt, "police") or string.find(txt, "swat") or string.find(txt, "cop") or string.find(txt, "شرط") then
 		copScore = copScore + 5
 	end
-	if string.find(txt, "civ") or string.find(txt, "citizen") or string.find(txt, "hostage") or string.find(txt, "مدن") or string.find(txt, "رهين") then
+	if string.find(txt, "civ") or string.find(txt, "citizen") or string.find(txt, "مدن") then
 		civScore = civScore + 5
 	end
 	if guardScore > copScore and guardScore >= 4 then return "g" end
@@ -382,58 +359,20 @@ local function createCopyHighlight(model, color)
 	end)
 end
 
-local function createCopyRadarDot(fd, fl, fr, dist, color, behind)
-	if not st.radar or not st.radar.Parent or dist > 450 then return end
-	local rx = fd:Dot(fr) / 450
-	local rz = -fd:Dot(fl) / 450
-	local mag = math.hypot(rx, rz)
-	if mag > 0.92 then
-		rx = (rx / mag) * 0.92
-		rz = (rz / mag) * 0.92
-	end
-	pcall(function()
-		local dot = Instance.new("Frame")
-		dot.Size = UDim2.new(0, behind and 8 or 7, 0, behind and 8 or 7)
-		dot.AnchorPoint = Vector2.new(0.5, 0.5)
-		dot.Position = UDim2.new(0.5 + rx * 0.45, 0, 0.5 + rz * 0.45, 0)
-		dot.BackgroundColor3 = color
-		dot.BorderSizePixel = 0
-		dot.ZIndex = 15
-		dot.Parent = st.radar
-		table.insert(st.radarDots, dot)
-	end)
-end
-
-local function triggerAlert(roleName, whoName, dist, behind)
-	local now = os.clock()
-	if (now - cfg.lastA) < 2.0 then return end
-	cfg.lastA = now
-	pushToast("تنبيه اقتراب", roleName .. " (" .. tostring(whoName) .. ") " .. (behind and "وراك" or "قريب") .. " " .. math.floor(dist) .. "m")
-end
-
 local function scanCharactersAI(myRoot)
 	clearAllHighlights()
-	clearAllRadarDots()
 	local mode = Modes[cfg.mIdx] or Modes[1]
 	if not myRoot or (not cfg.g and not cfg.p and not cfg.v) then
 		st.totalShown = 0
 		if not cfg.moving then
-			setStatus("الكشف متوقف")
+			setStatus("جاهز")
 		end
 		return
-	end
-	if mode.loadN > 0 then
-		local acc = 0
-		for i = 1, mode.loadN do
-			acc = acc + math.sin(i)
-		end
-		if acc == 1e9 then warn(acc) end
 	end
 	local cam = workspace.CurrentCamera
 	local lk = (cam and cam.CFrame.LookVector) or myRoot.CFrame.LookVector
 	local fl = Vector3.new(lk.X, 0, lk.Z)
 	if fl.Magnitude > 0.001 then fl = fl.Unit else fl = Vector3.new(0, 0, -1) end
-	local fr = Vector3.new(-fl.Z, 0, fl.X)
 	local mp = myRoot.Position
 
 	local candidates = {}
@@ -467,13 +406,12 @@ local function scanCharactersAI(myRoot)
 			if dist <= 50 then
 				triggerAlert(roleLabel, (plr and (plr.DisplayName or plr.Name)) or mdl.Name, dist, behind)
 			end
-			createCopyRadarDot(fd, fl, fr, dist, color, behind)
 		end
 	end
 
 	st.totalShown = shown
 	if not cfg.moving then
-		setStatus("الكشف شغال")
+		setStatus("كشف ذكي")
 	end
 end
 
@@ -515,7 +453,7 @@ local function runGradualMove()
 		return
 	end
 	if #st.pts < 2 then
-		setStatus("تحرك لتسجيل مسار")
+		setStatus("تحرك أولاً")
 		return
 	end
 	cfg.sid = cfg.sid + 1
@@ -563,146 +501,185 @@ local function runGradualMove()
 		st.pts = { st.pts[1] or er.Position }
 		st.pct.Text = "100%"
 		st.fill.Size = UDim2.new(1, 0, 1, 0)
-		setStatus("وصلت للبداية ✅")
+		setStatus("وصلت ✅")
 	end
 
-	task.delay(0.45, function()
+	task.delay(0.4, function()
 		if cfg.sid == sid then stopMove() end
 	end)
 end
 
-local function removeRealismAndJunk()
+local function isImportantForGameplay(obj)
+	if not obj or not obj.Parent then return true end
+	if st.gui and (obj == st.gui or obj:IsDescendantOf(st.gui)) then return true end
+	if lp and lp.Character and (obj == lp.Character or obj:IsDescendantOf(lp.Character)) then return true end
+	if obj:IsA("Camera") or obj:IsA("Terrain") or obj:IsA("SpawnLocation") or obj:IsA("Humanoid") then
+		return true
+	end
+	if obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") then
+		return true
+	end
+	local anc = obj.Parent
+	while anc and anc ~= workspace do
+		if anc:IsA("Model") and anc:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		anc = anc.Parent
+	end
+	return false
+end
+
+local function aiEvaluateJunkScore(obj)
+	if isImportantForGameplay(obj) then return -100 end
+	local score = 0
+	local cls = obj.ClassName
+	local nm = string.lower(obj.Name)
+
+	if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
+		or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles")
+		or obj:IsA("Explosion") or cls == "SurfaceAppearance" or cls == "Highlight" then
+		score = score + 10
+	end
+	if obj:IsA("Decal") or obj:IsA("Texture") then
+		score = score + 7
+	end
+	if string.find(nm, "grass") or string.find(nm, "weed") or string.find(nm, "bush")
+		or string.find(nm, "foliage") or string.find(nm, "leaf") or string.find(nm, "leaves")
+		or string.find(nm, "flower") or string.find(nm, "decor") or string.find(nm, "عشب")
+		or string.find(nm, "حشيش") or string.find(nm, "زينة") or string.find(nm, "دخان") then
+		score = score + 9
+	end
+	if obj:IsA("BasePart") then
+		if not obj.CanCollide and obj.Transparency >= 0.9 then
+			score = score + 8
+		end
+		if obj.Material == Enum.Material.Glass or obj.Material == Enum.Material.Neon then
+			score = score + 5
+		end
+	end
+	return score
+end
+
+local function smartAILagCleaner()
 	local removed = 0
+	local simplified = 0
+
 	pcall(function()
 		Lighting.GlobalShadows = false
 		Lighting.FogEnd = 1e6
 		for _, v in ipairs(Lighting:GetChildren()) do
 			if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") or v:IsA("Clouds") then
-				pcall(function() v:Destroy() removed = removed + 1 end)
+				pcall(function()
+					v:Destroy()
+					removed = removed + 1
+				end)
 			end
 		end
 	end)
+
 	pcall(function()
 		local terr = workspace:FindFirstChildOfClass("Terrain")
 		if terr then terr.Decoration = false end
 	end)
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		local isMine = lp and lp.Character and (obj == lp.Character or obj:IsDescendantOf(lp.Character))
-		local isOurUI = st.gui and (obj == st.gui or obj:IsDescendantOf(st.gui))
-		if not isMine and not isOurUI then
-			local cls = obj.ClassName
-			local nm = string.lower(obj.Name)
-			if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
-				or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles")
-				or obj:IsA("Explosion") or obj:IsA("Decal") or obj:IsA("Texture")
-				or cls == "SurfaceAppearance" or cls == "Highlight" then
-				pcall(function() obj:Destroy() removed = removed + 1 end)
-			elseif string.find(nm, "grass") or string.find(nm, "weed") or string.find(nm, "bush")
-				or string.find(nm, "foliage") or string.find(nm, "عشب") or string.find(nm, "حشيش") then
-				pcall(function() obj:Destroy() removed = removed + 1 end)
-			elseif obj:IsA("BasePart") and not obj.Parent:FindFirstChildOfClass("Humanoid") then
-				if obj.Material == Enum.Material.Glass or obj.Material == Enum.Material.Neon then
-					pcall(function()
-						obj.Material = Enum.Material.SmoothPlastic
-						obj.CastShadow = false
-						removed = removed + 1
-					end)
-				elseif obj.Transparency >= 0.96 and not obj.CanCollide then
-					pcall(function() obj:Destroy() removed = removed + 1 end)
-				end
-			end
+
+	local list = workspace:GetDescendants()
+	for i = 1, #list do
+		local obj = list[i]
+		local score = aiEvaluateJunkScore(obj)
+		if score >= 7 then
+			pcall(function()
+				obj:Destroy()
+				removed = removed + 1
+			end)
+		elseif score >= 4 and obj:IsA("BasePart") then
+			pcall(function()
+				obj.Material = Enum.Material.SmoothPlastic
+				obj.CastShadow = false
+				simplified = simplified + 1
+			end)
+		elseif obj:IsA("BasePart") and not isImportantForGameplay(obj) then
+			pcall(function()
+				obj.CastShadow = false
+			end)
 		end
 	end
-	setStatus("شال الواقعية والعشب (" .. tostring(removed) .. ")")
+
+	st.lastCleaned = removed + simplified
+	setStatus("AI نظف " .. tostring(removed) .. " وحسن " .. tostring(simplified))
+	return removed, simplified
+end
+
+local function aiScriptAssistantRespond(userMsg)
+	local raw = tostring(userMsg or "")
+	local q = string.lower(raw)
+	if string.gsub(q, "%s+", "") == "" then
+		return "اكتب مشكلتك هنا (مثلاً: لاق، تنقل، كشف، سرعة، واجهة) حتى أفهمك وأحلها فوراً."
+	end
+
+	if string.find(q, "لاق") or string.find(q, "فريم") or string.find(q, "ثقيل") or string.find(q, "عشب") or string.find(q, "واقعي") then
+		local rem, simp = smartAILagCleaner()
+		cfg.mIdx = 1
+		cfg.autoLagAI = true
+		syncMainButtons()
+		return "فهمتك يا بطل! شغّلت الذكاء الاصطناعي لإزالة اللاق، حذفت " .. rem .. " عنصر غير مهم وبسّطت " .. simp .. " جزء، وخليت النطاق على (ضعيف) لرفع الفريمات."
+	end
+
+	if string.find(q, "تنقل") or string.find(q, "مسار") or string.find(q, "رجوع") or string.find(q, "نقاط") then
+		if #st.pts < 2 then
+			cfg.rec = true
+			syncMainButtons()
+			return "ملاحظ إن المسار قليل (" .. #st.pts .. " نقاط). فعّلت لك تسجيل المسار تلقائياً؛ تحرك كم خطوة وبعدها اضغط (تنقل) وراح يرجعك تدريجياً."
+		else
+			task.spawn(runGradualMove)
+			return "فهمتك! بدأت التنقل التدريجي عبر " .. #st.pts .. " نقطة مسجلة ويا شريط النسبة المئوية."
+		end
+	end
+
+	if string.find(q, "كشف") or string.find(q, "حراس") or string.find(q, "شرط") or string.find(q, "مدن") or string.find(q, "تنبيه") then
+		cfg.g = true
+		cfg.p = true
+		cfg.v = true
+		syncMainButtons()
+		local r = getMyRoot()
+		if r then pcall(function() scanCharactersAI(r) end) end
+		return "تم تفعيل كشف الحراس والشرطة والمدنيين مع رسالة التنبيه وعزل الأيتمات. ظهر حالياً: " .. tostring(st.totalShown) .. " شخصية."
+	end
+
+	if string.find(q, "سرع") or string.find(q, "ركض") or string.find(q, "بطيء") then
+		cfg.spd = 26
+		syncMainButtons()
+		return "رفعت السرعة التدريجية إلى 26 بأسلوب متدرج حتى ما يسبب قفزة أو تعليق."
+	end
+
+	if string.find(q, "واجهة") or string.find(q, "مساح") or string.find(q, "كبير") or string.find(q, "زر") or string.find(q, "يشتغل") then
+		if st.win then st.win.Visible = true end
+		syncMainButtons()
+		return "قلّصت حجم القائمة والأزرار العائمة حتى تناسب الشاشة، وتأكدت إن النافذة ظاهرة وجاهزة. إذا أكو زر معين ما يشتغل اذكر اسمه وأصلحه لك."
+	end
+
+	return "سمعتك وفهمت كلامك (" .. raw .. "). حالة السكربت الآن: الكشف=" .. tostring(st.totalShown) .. "، النقاط=" .. #st.pts .. "، السرعة=" .. cfg.spd .. ". حدد لي شنو تريد أعدل أو أشغّل؟"
 end
 
 Actions = {
 	cycleRange = function()
 		cfg.mIdx = (cfg.mIdx % #Modes) + 1
 		syncMainButtons()
-		setStatus("تبديل النطاق")
+		setStatus("النطاق: " .. Modes[cfg.mIdx].name)
 	end,
 	toggleGuard = function()
 		cfg.g = not cfg.g
 		syncMainButtons()
-		setStatus(cfg.g and "تم تفعيل الحراس" or "تم إيقاف الحراس")
+		setStatus(cfg.g and "حراس مفعل" or "حراس مطفأ")
 	end,
 	toggleCop = function()
 		cfg.p = not cfg.p
 		syncMainButtons()
-		setStatus(cfg.p and "تم تفعيل الشرطة" or "تم إيقاف الشرطة")
+		setStatus(cfg.p and "شرطة مفعل" or "شرطة مطفأ")
 	end,
 	toggleCiv = function()
 		cfg.v = not cfg.v
 		syncMainButtons()
-		setStatus(cfg.v and "تم تفعيل المدنيين" or "تم إيقاف المدنيين")
+		setStatus(cfg.v and "مدنيين مفعل" or "مدنيين مطفأ")
 	end,
 	runMove = function()
-		task.spawn(runGradualMove)
-	end,
-	toggleRec = function()
-		cfg.rec = not cfg.rec
-		syncMainButtons()
-		setStatus(cfg.rec and "تم تفعيل تسجيل المسار" or "تم إيقاف تسجيل المسار")
-	end,
-	clearPts = function()
-		stopMove()
-		local r = getMyRoot()
-		st.pts = r and { r.Position } or {}
-		setStatus("تم حذف المسار")
-	end,
-	cleanLag = function()
-		task.spawn(removeRealismAndJunk)
-	end,
-	cycleSpeed = function()
-		cfg.spd = (cfg.spd == 22) and 28 or ((cfg.spd == 28) and 16 or 22)
-		syncMainButtons()
-		setStatus("السرعة: " .. tostring(cfg.spd))
-	end
-}
-
-local function selectTab(id)
-	for k, page in pairs(st.tabPages) do
-		page.Visible = (k == id)
-	end
-	for k, btn in pairs(st.tabButtons) do
-		if k == id then
-			btn.BackgroundColor3 = Color3.fromRGB(46, 56, 84)
-			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-		else
-			btn.BackgroundColor3 = Color3.fromRGB(25, 30, 46)
-			btn.TextColor3 = Color3.fromRGB(162, 176, 204)
-		end
-	end
-end
-
-local function buildUI()
-	local pg = getPlayerGui()
-	if not pg then return end
-	local old = pg:FindFirstChild("CleanDynamicFloatUI")
-	if old then pcall(function() old:Destroy() end) end
-
-	local sg = Instance.new("ScreenGui")
-	sg.Name = "CleanDynamicFloatUI"
-	sg.ResetOnSpawn = false
-	sg.Parent = pg
-	st.gui = sg
-
-	local miniBtn = Instance.new("TextButton")
-	miniBtn.Size = UDim2.new(0, 42, 0, 42)
-	miniBtn.Position = UDim2.new(0.03, 0, 0.08, 0)
-	miniBtn.BackgroundColor3 = Color3.fromRGB(22, 26, 40)
-	miniBtn.BorderSizePixel = 0
-	miniBtn.Text = "HD"
-	miniBtn.TextColor3 = Color3.fromRGB(240, 246, 255)
-	miniBtn.Font = Enum.Font.SourceSansBold
-	miniBtn.TextSize = 15
-	miniBtn.Parent = sg
-	makeDraggable(miniBtn)
-
-	local win = Instance.new("Frame")
-	win.Size = UDim2.new(0, 440, 0, 286)
-	win.Position = UDim2.new(0.5, -220, 0.2, 0)
-	win.BackgroundColor3 = Color3.fromRGB(26, 31, 48)
-	win.BorderSizePixel = 0
-	win.
+		task
